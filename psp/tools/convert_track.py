@@ -213,7 +213,9 @@ def props(p, L, look, fo, say, wall):
                 wag[-1][1].append((m.simplify(max(4, min(90, n // 36))).at(d.local.astype('f8')) if n > 60 else m.at(d.local.astype('f8')), mt, T[d.parent].local)); continue
             if d.tag == 'flags': flags = [(m.simplify(24).at(M), mt) for M in Ms]; continue
             lv = level(d.geo, mt, n); sl = lv is not None and n in (224, 368)
-            if lv is None: hi, lo = m.simplify(max(60, n // 4), .04, absolute=False), m.simplify(max(6, n // 26), .35, absolute=False)
+            if n > 700 and mt.map < 0 and len(Ms) == 1 and len(sh := shapes(m)) >= 4 and n / len(sh) > 90: # the gear behind the pit wall is one big object: every tyre and drum by itself, it is never seen from close by
+                hi, lo = join([q.simplify(16) for q in sh]), join([boxed(q) for q in sh]); say.append(f'gear {n} > {hi.tris}/{lo.tris} in {len(sh)};')
+            elif lv is None: hi, lo = m.simplify(max(60, n // 4), .04, absolute=False), m.simplify(max(6, n // 26), .35, absolute=False)
             elif n <= 12:
                 if n == 12 and max(np.ptp(m.pos[:, 0]), np.ptp(m.pos[:, 2])) < .15 and np.ptp(m.pos[:, 1]) > .5: f = m.pos[m.ix.reshape(-1, 3)]; g = np.cross(f[:, 1] - f[:, 0], f[:, 2] - f[:, 0]); m = Mesh(m.pos, m.nrm, m.col, m.uv, m.ix.reshape(-1, 3)[np.abs(g[:, 1]) < .5 * np.linalg.norm(g, axis=1)]).pack() # posts: nobody sees the ends
                 hi, lo = m, m if lv[1] else None

@@ -529,7 +529,7 @@ typedef struct { float c[3], r; u16 first, n; u32 far_; } TreeCell;
 typedef struct { float r, h0, h1, cy; float pic, x[3]; } TreeKind;
 static u8 *groundFine;
 static struct {
-    Tile *tile; u8 *gv, *gi; Pic gp[100];
+    Tile *tile; u8 *gv, *gi; Pic gp[100], gpLow[100];
     PropTile *pt; Mesh prop; Pic px[12];
     Mesh outer; Pic outerP, sky, treeP;
     TreeAt *tree; TreeCell *tc; int nTc; TreeKind *tk;
@@ -548,6 +548,7 @@ static void scenery_load(void) {
         bool fine = groundFine && sc.tile[i].fine != 0xffffffff;
         Pic p = { GU_PSM_DXT1, fine ? 5 : 4, fine ? 512 : 256, fine ? 512 : 256, x + sc.tile[i].x, fine ? groundFine + sc.tile[i].fine : 0, 0 };
         sc.gp[i] = p;
+        Pic low = { GU_PSM_DXT1, 4, 256, 256, x + sc.tile[i].x, 0, 0 }; sc.gpLow[i] = low;
     }
     sc.pt = file_get(f, "props.t", 0); sc.prop = mesh_get(f, "props");
     sc.treeP = pic8(512, 512, file_get(f, "trees.x", 0), true);
@@ -565,37 +566,47 @@ static void scenery_load(void) {
 }
 static double fade = 1;
 // ── the pit crew: every pose is a small shape of its own, in four teams' colours
-static File crewF; static Mesh crewM; static u8 *crewV[4]; static u32 crewC[4];
+typedef struct { u16 c; short p[3]; } CrewV;
+static File crewF; static Mesh crewM; static CrewV *crewV[4]; static int crewAt[40]; static u32 crewC[4];
 static void crew_load(void) {
-    int n;
+    int n = 0;
     file_load(&crewF, "data/crew.bin", 0, 0);
     crewM = mesh_get(&crewF, "m");
-    file_get(&crewF, "m.v", &n);
-    for (int b = 0; b < 4; b++) { crewV[b] = memalign(64, n); if (!crewV[b]) die("Out of memory for the pit crew"); memcpy(crewV[b], crewM.v, n); crewC[b] = 0; }
+    for (int i = 0; i < crewM.n; i++) { crewAt[i] = n; n += crewM.g[i].nv; }
+    for (int b = 0; b < 4; b++) { crewV[b] = memalign(64, n * sizeof(CrewV)); if (!crewV[b]) die("Out of memory for the pit crew"); crewC[b] = 0; }
 }
-static void crew_dress(void) { // the white cloth takes the colour of the car
+static void crew_dress(void) { // the white cloth takes the colour of the car. Their light is worked out here once: 24 figures lit by the chip cost a real PSP too much
     static const u32 IDLE[4] = { 0x2f6fd0, 0x2fa04a, 0xd08a2f, 0xc83a3a };
     if (!pit.on || !opt.pits) return;
     for (int b = 0; b < 4; b++) {
-        u32 c = b < nAi ? ai[b].color : b == nAi ? car.color : IDLE[b];
-        if (c == crewC[b]) continue;
-        crewC[b] = c;
-        u16 q = (c >> 19 & 31) | (c >> 10 & 63) << 5 | (c >> 3 & 31) << 11;
+        u32 c = b < nAi ? ai[b].color : b == nAi ? car.color : IDLE[b], key = (c & 0xffffff) | (level + 1) << 24;
+        if (key == crewC[b]) continue;
+        crewC[b] = key;
         for (int i = 0; i < crewM.n; i++) {
             const Group *g = &crewM.g[i];
-            for (int k = 0; k < g->nv; k++) { u16 *o = (u16 *)(crewV[b] + g->v + k * g->stride), was = *(u16 *)(crewM.v + g->v + k * g->stride); *o = was == 0xffff ? q : was; }
+            for (int k = 0; k < g->nv; k++) {
+                const u8 *q = crewM.v + g->v + k * g->stride;
+                const signed char *nr = (const signed char *)q + 2;
+                CrewV *o = &crewV[b][crewAt[i] + k];
+                u16 was = *(const u16 *)q;
+                float r = (was & 31) / 31.f, gr = (was >> 5 & 63) / 63.f, bl = (was >> 11) / 31.f, x = nr[0] / 127.f, y = nr[1] / 127.f;
+                if (was == 0xffff) { r = (c >> 16 & 255) / 255.f; gr = (c >> 8 & 255) / 255.f; bl = (c & 255) / 255.f; }
+                float u = 0.62f + 0.45f * MAXV(0, y), s = MAXV(0, y) * light.dir.y + (1 - fabs(y)) * 0.28f + 0.12f * x;
+                r = clampd(r * (light.up.x * u + light.sun.x * s), 0, 1); gr = clampd(gr * (light.up.y * u + light.sun.y * s), 0, 1); bl = clampd(bl * (light.up.z * u + light.sun.z * s), 0, 1);
+                o->c = (u16)((int)(r * 31 + 0.5f) | (int)(gr * 63 + 0.5f) << 5 | (int)(bl * 31 + 0.5f) << 11);
+                memcpy(o->p, q + 6, 6);
+            }
         }
     }
     sceKernelDcacheWritebackAll();
 }
 static void draw_crew(void) {
-    if (!crew_here()) return;
+    if (!crew_here() || trying == 1) return;
     double p[2];
     pit_point(PIT_LEN / 2, wallDist + PIT.stall, p);
     V3 mid = v3(p[0], world_y(p[0], p[1]) + 1, p[1]);
     if (vlen(vsub(mid, cam.pos)) > 150 || !in_frustum(&cam.f, mid, 22)) return;
-    lights_on(light.up, light.sun, light.dir);
-    sceGuModelColor(0, 0xffffff, 0xffffff, 0x101010);
+    tex_bind(0, 1); set_cull(true);
     double f = 1 / tan(cam.fov * PI / 360) * SH / 2;
     for (int i = 0; i < 24; i++) {
         const Man *m = &crew[i];
@@ -607,17 +618,15 @@ static void draw_crew(void) {
         else if (m->st == M_FLY) k = 8; else if (m->st == M_PERCH) k = 9; else if (m->st == M_HOP) k = 2; else if (m->st == M_DOWN) k = m->t < 1.2f ? 10 : 0;
         double d = cam_depth(at), px = 1.3f / MAXV(0.3f, d) * f;
         if (px < 3) continue;
-        const Group *g = &crewM.g[k * 2 + (px < 30)];
+        const Group *g = &crewM.g[k * 2 + (px < 44 / detail)];
         M4 t = m4_trans(m->x, m->y, m->z), r = m4_roty(-m->a), a = m4_mul(&t, &r), s = m4_scale(4, 4, 4);
         if (m->st == M_FLY) { M4 u = m4_trans(0, 0.45, 0), z = m4_rotz(m->turn), w = m4_trans(0, -0.45, 0); a = m4_mul(&a, &u); a = m4_mul(&a, &z); a = m4_mul(&a, &w); }
         else if (m->st == M_RUN) a.m[13] += 0.04f * fabs(sin(m->step));
         a = m4_mul(&a, &s);
         set_model(&a);
-        Mesh q = crewM;
-        q.v = crewV[m->box];
-        draw_group(&q, g, 0, &a, false);
+        sceGuDrawArray(g->flags & 2 ? GU_TRIANGLE_STRIP : GU_TRIANGLES, GU_COLOR_5650 | GU_VERTEX_16BIT | GU_INDEX_16BIT | GU_TRANSFORM_3D, g->n, (u8 *)crewM.i + g->i, crewV[m->box] + crewAt[g - crewM.g]);
+        stat.tris += g->flags & 2 ? g->n - 2 : g->n / 3; stat.draws++;
     }
-    lights_off();
     // an arrow over your own box while you look for it
     if (pitting() && !race.finished && pit_ds(car.s) < box_ds(car.box) + 1 && !(in_lane(&car) && in_box(&car)) && (in_lane(&car) || MINV(MINV(car.fuel, car.tyres), car.armour) < 45)) {
         static const signed char Q[5][3] = { { 0, -4, 0 }, { 3, 4, 3 }, { -3, 4, 3 }, { -3, 4, -3 }, { 3, 4, -3 } };
@@ -634,7 +643,11 @@ static void draw_crew(void) {
     }
 }
 static bool near_edge(V3 c, double r) { return far_view() && cam_depth(c) - r < 1.6f; } // the high camera never comes that close
+// The sharp ground is what costs a real PSP the most: 4 to 6 ms of the 16 when it fills the picture. From high up nobody
+// can tell it from the plain one, so it is only there right in front of the lower cameras, and the first to go when time is short
+static bool sharp = true;
 static void draw_ground(void) {
+    if (detail < 0.6f) sharp = false; else if (detail > 0.9f) sharp = true;
     set_cull(true);
     sceGuTexWrap(GU_CLAMP, GU_CLAMP);
     for (int i = 0; i < 100; i++) {
@@ -646,7 +659,7 @@ static void draw_ground(void) {
         M4 m = m4_scale(32, 32, 32);
         m.m[12] = c.x; m.m[13] = c.y; m.m[14] = c.z;
         set_model(&m);
-        tex_bind(&sc.gp[i], 1);
+        tex_bind(sharp && trying != 2 && far_view() && vlen(vsub(c, cam.pos)) < 24 ? &sc.gp[i] : &sc.gpLow[i], 1);
         const u8 *v = sc.gv + t->lod[l].v; const u16 *ix = (u16 *)(sc.gi + t->lod[l].i);
         int type = GU_TEXTURE_16BIT | GU_VERTEX_16BIT | GU_INDEX_16BIT | GU_TRANSFORM_3D;
         if (near_edge(c, t->r)) clip_draw(v, ix, t->lod[l].n, t->lod[l].f >> 1, 10, t->lod[l].f & 1, -1, 4, type, &m);
@@ -669,7 +682,7 @@ static void draw_props(int pass) { // 1: only the parts that can fade
         bool close = near_edge(c, t->r);
         double d = (vlen(vsub(c, cam.pos)) - (far_view() ? MINV(t->r, 14) : 0)) * tan(cam.fov * PI / 360) / 0.36f;
         if (pass) prop_groups(t, t->fade, t->nFade, &m, close);
-        else if (d < (far_view() ? 26 : 62) * detail) prop_groups(t, t->hi, t->nHi, &m, close);
+        else if (trying != 3 && d < (far_view() ? 26 : 62) * detail) prop_groups(t, t->hi, t->nHi, &m, close);
         else prop_groups(t, t->lo, t->nLo, &m, close);
     }
     if (pass) blend(0);

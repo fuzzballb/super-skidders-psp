@@ -9,12 +9,12 @@ You need a PSP with custom firmware, or the PPSSPP emulator. Copy the `PSP` fold
 | Button | |
 |---|---|
 | Stick or arrows | Steer |
-| ✕ | Accelerate |
-| □ | Brake and reverse |
-| R | Handbrake |
+| R | Accelerate |
+| L | Brake and reverse |
+| ✕ | Handbrake |
 | △ | Change camera |
 | ○ | Fire (with weapons on) |
-| L | Next weapon |
+| □ | Next weapon (with weapons on) |
 | START | Pause |
 
 Settings and lap records are kept in `settings.txt` next to the game.
@@ -27,4 +27,4 @@ With the [PSP toolchain](https://github.com/pspdev/pspdev) installed: `make` bui
 
 ## Smoothness
 
-The game aims for 60 pictures a second. When one threatens to come late, nearby scenery switches to its simpler shapes sooner until it fits again. Speed has so far only been measured in PPSSPP, which does not imitate the PSP's memory delays.
+The game aims for 60 pictures a second. When one threatens to come late, nearby scenery switches to its simpler shapes sooner until it fits again. PPSSPP does not imitate the speed of a real PSP's graphics chip and memory. To measure on a real one, put an empty file `measure.txt` next to the game: every race then leaves a file such as `speed-track1-camera0.txt` with the times for each 20 metres. Laps 3 to 6 leave things out one at a time, to see what they cost.

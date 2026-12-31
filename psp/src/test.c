@@ -38,7 +38,7 @@ static void run_test(FILE *f) {
             char k[40]; int q = 0;
             sscanf(l, "%*s %39s %d", k, &q);
             if (!strcmp(k, "cam")) { camMode = q; view_cut(); } else if (!strcmp(k, "weapons")) opt.weapons = q; else if (!strcmp(k, "caravans")) opt.caravans = q; else if (!strcmp(k, "pits")) { opt.pits = q; crew_dress(); } else if (!strcmp(k, "fuel")) car.fuel = q; else if (!strcmp(k, "tyres")) car.tyres = q; else if (!strcmp(k, "body")) car.armour = q; else if (!strcmp(k, "cup")) ui.cup = q; else if (!strcmp(k, "car")) ui.car = q; else if (!strcmp(k, "track")) ui.track = q;
-            else if (!strcmp(k, "auto")) autopilot = q; else if (!strcmp(k, "diff")) opt.diff = q; else if (!strcmp(k, "save")) { testSave = true; if (q == 1) prefs_save(); if (q == 2) { save_wait(); memset(places, 0, sizeof places); prefs_load(); ghosts_load(); logf_("settings: rivals %s, place on track 3: %d, record there %.0f, ghost on track 1: %d ms", DIFF[opt.diff].name, places[2], opt.records[2], ghostTimes[0]); } } else if (!strcmp(k, "detail")) detail = q / 100.f; else if (!strcmp(k, "gas")) in.up = q; else if (!strcmp(k, "idx")) ui.idx = q; else if (!strcmp(k, "mode")) raceMode = q; else if (!strcmp(k, "fire")) fire_weapon(&car, q); else if (!strcmp(k, "wreck")) hit_car(q ? &ai[q - 1] : &car, 200, &car);
+            else if (!strcmp(k, "auto")) autopilot = q; else if (!strcmp(k, "diff")) opt.diff = q; else if (!strcmp(k, "save")) { testSave = true; if (q == 1) prefs_save(); if (q == 2) { gameState = S_PAUSED; save_due(); save_wait(); memset(places, 0, sizeof places); prefs_load(); ghosts_load(); logf_("settings: rivals %s, place on track 3: %d, record there %.0f, ghost on track 1: %d ms", DIFF[opt.diff].name, places[2], opt.records[2], ghostTimes[0]); } } else if (!strcmp(k, "detail")) detail = q / 100.f; else if (!strcmp(k, "gas")) in.up = q; else if (!strcmp(k, "idx")) ui.idx = q; else if (!strcmp(k, "mode")) raceMode = q; else if (!strcmp(k, "fire")) fire_weapon(&car, q); else if (!strcmp(k, "wreck")) hit_car(q ? &ai[q - 1] : &car, 200, &car);
         } else if (!strcmp(a, "bench")) {
             u32 sim = 0, drw = 0, wt = 0, ms = 0, md = 0, mw = 0, tr = 0, mt = 0, dc = 0, li = 0, mt_ = 0, pt[6] = { 0 }; int c = 0; clip_us = 0; memset(part_us, 0, sizeof part_us);
             for (int i = 0; i < v * 60; i++) { one(dt); c++; sim += usSim; drw += usDraw; wt += usWait; ms = MAXV(ms, usSim); md = MAXV(md, usDraw); mw = MAXV(mw, usWait); tr += stat.tris; mt = MAXV(mt, stat.tris); dc = MAXV(dc, stat.draws); li = MAXV(li, stat.list); mt_ = MAXV(mt_, usDraw + usWait); for (int k = 0; k < 6; k++) pt[k] += stat.part[k] - (k ? stat.part[k - 1] : 0); }
@@ -77,6 +77,12 @@ static void run_test(FILE *f) {
         else if (!strcmp(a, "topit")) { // drive on until the car stands in its box
             int i = 0; for (; i < v * 60 && !(car.serving && in_box(&car)); i++) { clock_fake += dt * 1000; simulate(dt); fx_update(dt); }
             logf_("in the box: %d after %d s, lap %d", car.serving, i / 60, race.lap);
+        } else if (!strcmp(a, "home") || !strcmp(a, "result")) { // home: until I have finished; result: who came in when
+            bool home = a[0] == 'h';
+            for (int i = 0; home && i < 420 * 60 && gameState == S_RACING && !has_finished(&car); i++) { clock_fake += dt * 1000; simulate(dt); fx_update(dt); }
+            Result r[5]; int n = sorted_results(r); char o[200] = "";
+            for (int i = 0; i < n; i++) sprintf(o + strlen(o), " %s %.1f", r[i].name, isfinite(r[i].time) ? r[i].time / 1000 : -1);
+            logf_("%s, over %d:%s", a, race.finished, o);
         } else if (!strcmp(a, "race")) { // to the end of the race: stops and the result
             int in_[4] = { 0 }, wr[4] = { 0 }, st[4] = { 0 }, i = 0; bool was[4] = { 0 }, ww[4] = { 0 }; double lowF = 100, lowT = 100, stuck = 0;
             for (; i < v * 60 && !race.finished; i++) {

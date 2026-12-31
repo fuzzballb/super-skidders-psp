@@ -11,17 +11,17 @@ Download the zip from [Releases](https://github.com/fuzzballb/super-skidders-psp
 | Button | |
 |---|---|
 | Stick or arrows | Steer |
-| ✕ | Accelerate |
-| □ | Brake and reverse |
-| R | Handbrake |
+| R | Accelerate |
+| L | Brake and reverse |
+| ✕ | Handbrake |
 | △ | Change camera |
 | ○ | Fire (with weapons on) |
-| L | Next weapon |
+| □ | Next weapon (with weapons on) |
 | START | Pause |
 
 Races are six laps. With pit stops on, fuel, tyres and bodywork wear on the way, and one stop is usually enough. Turn into the pit lane, roll into your own box under the arrow and let go of the pedals: the crew does the rest. Drive off when it says "Go!", or sooner. Pit stops can be switched off in the menu.
 
-It runs at 60 pictures a second in PPSSPP. It has not been tried on a real PSP yet.
+It aims for 60 pictures a second. Measured on a real PSP, a six-lap race on Meadow Loop with the high camera had no late pictures; the chase camera still drops one now and then.
 
 ## What is where
 

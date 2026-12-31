@@ -28,6 +28,11 @@ jobs:
 
           Unpack the zip and copy the `PSP` folder to the root of the memory stick, then start Super Skidders under Game. You need a PSP with custom firmware, or the PPSSPP emulator.
 
-          ✕ accelerate, □ brake, R handbrake, △ camera, ○ fire, L next weapon, START pause.
+          New in 1.1.1:
+          - No more stutter just after the start/finish line on a real PSP with the high camera
+          - New buttons: R accelerates, L brakes and reverses, ✕ is the handbrake, □ picks the next weapon
+          - After your finish, ✕ skips the wait for the others
+
+          R accelerate, L brake and reverse, ✕ handbrake, △ camera, ○ fire, □ next weapon, START pause.
           END
           gh release create "psp-v$V" SuperSkidders-PSP.zip --target "$GITHUB_SHA" --title "Super Skidders for PSP $V" --notes-file notes.md

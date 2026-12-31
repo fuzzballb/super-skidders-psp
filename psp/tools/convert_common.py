@@ -103,24 +103,6 @@ def car(name, van):
     fo.add('range', np.array([x for l in (0, 1) for x in (*rng[l], *[v for q in wh[l] for v in q])] + list(hulk) + [v for q in pieces for v in q], '<u2')); fo.add('show', np.array(show + [0] * (8 - len(show)), '<u2'))
     P_.add(fo, 'm'); fo.add('tx', *tex_table(tx.t)); fo.add('x', *tex_data(tx.t))
     n = fo.save(f'{out}/{name}.bin'); print(f'{name}: {hiT}/{loT} tris, {len(P_.g)} groups, {len(tx.t)} pictures, {n >> 10} KB', flush=True)
-def shapes(m):
-    # the loose shapes a part was put together from, with their corners joined
-    k = np.round(np.concatenate([m.pos, m.nrm * .1, m.col], 1) * 2000).astype('i8'); _, f, inv = np.unique(k, axis=0, return_index=True, return_inverse=True); t = inv.reshape(-1)[m.ix].reshape(-1, 3)
-    _, at = np.unique(k[f][:, [0, 1, 2, 6, 7, 8]], axis=0, return_inverse=True); at = at.reshape(-1); own = np.arange(at.max() + 1) # joined where place and colour are the same
-    while True:
-        low = own[at[t]].min(1); new = own.copy(); np.minimum.at(new, at[t].reshape(-1), np.repeat(low, 3))
-        if (new == own).all(): break
-        own = new
-    o = own[at[t[:, 0]]]; return [Mesh(m.pos[f], m.nrm[f], m.col[f], m.uv[f] * 0, t[o == g]).pack() for g in np.unique(o)]
-def boxed(m):
-    c = m.pos.mean(0); u = np.linalg.svd(m.pos - c, full_matrices=False)[2]; u = u if np.linalg.det(u) > 0 else u * [[1], [1], [-1]]; q = (m.pos - c) @ u.T; lo, hi = q.min(0) * .9, q.max(0) * .9
-    P, N, I = [], [], []
-    for a in range(3):
-        for s in (0, 1):
-            b, d = (a + 1) % 3, (a + 2) % 3; k = len(P)
-            for x, y in ((0, 0), (1, 0), (1, 1), (0, 1)): v = np.zeros(3); v[a] = (lo, hi)[s][a]; v[b] = (lo, hi)[x][b]; v[d] = (lo, hi)[y][d]; P.append(v @ u + c); N.append(u[a] * (2 * s - 1))
-            I += [k, k + 1, k + 2, k, k + 2, k + 3] if s else [k, k + 2, k + 1, k, k + 3, k + 2]
-    cl = m.col[np.argmin(np.abs(m.col - np.median(m.col, 0)).sum(1))]; return Mesh(np.array(P), np.array(N), np.tile(cl, (24, 1)), np.zeros((24, 2)), np.array(I))
 def names(): r = Rd(p.ents['text', 'cars'].b); return r
 def cars_table():
     r = names(); c = []; d = []

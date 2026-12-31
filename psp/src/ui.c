@@ -218,7 +218,7 @@ static void draw_menus(void) {
         break;
     }
     case S_HOWTO: {
-        static const char *K[][2] = { { "\5\6", "Steer, with the stick or the arrows" }, { "x", "Accelerate" }, { "s", "Brake and reverse" }, { "R", "Handbrake, for the big slides" }, { "t", "Change camera" }, { "o", "Fire, with weapons switched on" }, { "L", "Choose the next weapon" }, { "START", "Pause" } };
+        static const char *K[][2] = { { "\5\6", "Steer, with the stick or the arrows" }, { "R", "Accelerate" }, { "L", "Brake and reverse" }, { "x", "Handbrake, for the big slides" }, { "t", "Change camera" }, { "o", "Fire, with weapons switched on" }, { "s", "Choose the next weapon" }, { "START", "Pause" } };
         static const char *T[] = { "Grass is slow, barriers cost you time. Hit ramps and crests flat out to fly.", "Drive close behind another car for a tow, then pull out and pass.", "Weapons restock a little every lap; a wreck costs you a few seconds.", "Pit stops: roll into your box, under the arrow, and let go of the pedals." };
         rect(0, 0, SW, SH, rgba(0x090a0c, 0.72));
         text(I26, L, 36, "How to play", rgba(PAINT, 1));
@@ -289,7 +289,7 @@ static void draw_menus(void) {
         y += 14;
         y += table(x, y, tw, r, n, ch ? 2 : 1, right);
         if (race.finished) { button(x, y + 9, "x", "Continue"); if (!ch) { int q = x + 170; key(q, y + 26, "t"); text(I18, q + 19, y + 28, "Again", DIM); } }
-        else { sprintf(b, "Waiting for the others, %d s", (int)MAXV(0, ceil((finish_window() - now_ms() + race.firstFinish) / 1000))); text(T14, x, y + 26, b, DIM); }
+        else { button(x, y + 9, "x", "Skip"); sprintf(b, "Waiting for the others, %d s", (int)MAXV(0, ceil((finish_window() - now_ms() + race.firstFinish) / 1000))); text(T14, x + 110, y + 26, b, DIM); }
         break;
     }
     }

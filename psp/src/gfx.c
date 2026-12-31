@@ -59,7 +59,9 @@ static u32 clip_us; // time spent cutting, for tests
 static struct { u32 tris, draws, list, part[8]; } stat; // part: triangles per layer, for tests
 static u32 part_us[8], part_t;
 #define PART(k) (stat.part[k] = stat.tris, part_us[k] += real_us() - part_t, part_t = real_us())
-static double detail = 1; // goes down when a picture threatens to come late, see main.c
+static double detail = 1;
+static int trying; // for measuring on a real PSP: 1 no crew, 2 plain ground, 3 simple scenery
+ // goes down when a picture threatens to come late, see main.c
 static int drawn; // which of the two pictures is being drawn
 
 typedef struct { u8 psm, mips; u16 w, h; const u8 *px, *fine; const u32 *clut; } Pic; // fine: a biggest size kept apart

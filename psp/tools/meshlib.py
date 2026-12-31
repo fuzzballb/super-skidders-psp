@@ -180,3 +180,19 @@ class Pool: # vertex and index data of many small meshes
         s.g.append(struct.pack('<hBBIIIHHf', tex, kind, nocull | st << 1 | lit << 2, len(s.v), len(s.i), len(ix), len(u), u.dtype.itemsize, uvs)); s.tris += m.tris
         s.v += u.tobytes(); s.i += ix.astype('<u2').tobytes()
     def add(s, f, n): f.add(n + '.g', *s.g); f.add(n + '.v', bytes(s.v)); f.add(n + '.i', bytes(s.i))
+def shapes(m):
+    # the loose shapes a part was put together from, with their corners joined
+    k = np.round(np.concatenate([m.pos, m.nrm * .1, m.col], 1) * 2000).astype('i8'); _, f, inv = np.unique(k, axis=0, return_index=True, return_inverse=True); t = inv.reshape(-1)[m.ix].reshape(-1, 3)
+    _, at = np.unique(k[f][:, [0, 1, 2, 6, 7, 8]], axis=0, return_inverse=True); at = at.reshape(-1); own = np.arange(at.max() + 1) # joined where place and colour are the same
+    while True:
+        low = own[at[t]].min(1); new = own.copy(); np.minimum.at(new, at[t].reshape(-1), np.repeat(low, 3))
+        if (new == own).all(): break
+        own = new
+    o = own[at[t[:, 0]]]; return [Mesh(m.pos[f], m.nrm[f], m.col[f], m.uv[f] * 0, t[o == g]).pack() for g in np.unique(o)]
+def boxed(m):
+    c = m.pos.mean(0); u = np.linalg.svd(m.pos - c, full_matrices=False)[2]; u = u if np.linalg.det(u) > 0 else u * [[1], [1], [-1]]; q = (m.pos - c) @ u.T; lo, hi = q.min(0) * .9, q.max(0) * .9
+    P = [np.array([(lo, hi)[k >> a & 1][a] for a in range(3)]) @ u + c for k in range(8)]; N = [np.array([(k >> a & 1) * 2 - 1 for a in range(3)]) / 3 ** .5 @ u for k in range(8)]; I = [] # eight shared corners: on a PSP every corner costs time
+    for a in range(3):
+        b, d = 1 << (a + 1) % 3, 1 << (a + 2) % 3
+        for s in (0, 1): q = [s << a, (s << a) + b, (s << a) + b + d, (s << a) + d]; I += [q[0], q[1], q[2], q[0], q[2], q[3]] if s else [q[0], q[2], q[1], q[0], q[3], q[2]]
+    cl = m.col[np.argmin(np.abs(m.col - np.median(m.col, 0)).sum(1))]; return Mesh(np.array(P), np.array(N), np.tile(cl, (8, 1)), np.zeros((8, 2)), np.array(I))

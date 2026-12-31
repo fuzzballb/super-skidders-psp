@@ -34,7 +34,11 @@ static void rumble(double a, double b, double c) { (void)a; (void)b; (void)c; }
 
 // ── settings
 static bool testSave;
+static bool prefsDue; // nothing is written while you drive: a memory stick may hold up the game
+static bool driving(void) { return gameState == S_RACING && !race.finished; }
 static void prefs_save(void) {
+    if (driving()) { prefsDue = true; return; }
+    prefsDue = false;
     if (testing && !testSave) return;
     char b[1400], *q = b;
     q += sprintf(q, "sound %d\nweapons %d\ncaravans %d\npits %d\nrivals %d\ncamera %d\ncar %d\n", sound_on, opt.weapons, opt.caravans, opt.pits, opt.diff, camMode, ui.car);
@@ -65,6 +69,7 @@ static void prefs_load(void) {
     }
     fclose(q);
 }
+static void save_due(void) { if (prefsDue) prefs_save(); ghost_save(); } // what had to wait
 static void toggle_sound(void) { sound_on = !sound_on; prefs_save(); }
 
 // ── showing pictures: the chip draws one while the next step of the game is worked out
@@ -192,7 +197,7 @@ static void pad_use(SceCtrlData p) {
     in.psteer = signd(x) * MINV(1, m * sqrt(m));
     in.left = b & PSP_CTRL_LEFT; in.right = b & PSP_CTRL_RIGHT;
     if (in.left || in.right) in.psteer = 0;
-    in.up = b & PSP_CTRL_CROSS; in.down = b & PSP_CTRL_SQUARE; in.space = b & PSP_CTRL_RTRIGGER;
+    in.up = b & PSP_CTRL_RTRIGGER; in.down = b & PSP_CTRL_LTRIGGER; in.space = b & PSP_CTRL_CROSS;
     if (!inRace) {
         if (y < -0.65) b |= PSP_CTRL_UP;
         if (y > 0.65) b |= PSP_CTRL_DOWN;
@@ -206,7 +211,8 @@ static void pad_use(SceCtrlData p) {
     if (inRace) {
         if (e & PSP_CTRL_TRIANGLE) cycle_camera();
         if (e & PSP_CTRL_CIRCLE) fire_weapon(&car, car.weapon);
-        if (e & PSP_CTRL_LTRIGGER) cycle_weapon(1, -1);
+        if (e & PSP_CTRL_SQUARE) cycle_weapon(1, -1);
+        if (e & PSP_CTRL_CROSS) skip_wait();
         if (e & PSP_CTRL_START) ui_key(K_PAUSE);
         return;
     }
@@ -248,24 +254,63 @@ static void step_game(double dt) {
     else if (gameState != S_PAUSED) { simulate(dt); update_trial(); snd_update(dt); }
     usSim = real_us() - t;
 }
+// With a file measure.txt next to the game, every race leaves in speed-track1-camera0.txt (and so on) where on the lap pictures came late, and what took the time
+static bool measure;
+typedef struct { u32 n, late, sim, drw, wt, most; float det; } Spd;
+static Spd spd[5][64]; // laps 1 and 2 as usual; then with one thing left out at a time: nothing, crew, sharp ground, scenery close by
+static int spd_lap(void) { return race.lap < 2 ? 0 : MINV(race.lap - 1, 4); }
+static void speed_note(double dt) {
+    Spd *q = &spd[spd_lap()][(int)(car.s / 20) & 63];
+    q->n++; q->late += dt > 0.02f; q->sim += usSim; q->drw += usDraw; q->wt += usWait; q->most = MAXV(q->most, usSim + usDraw + usWait); q->det += detail;
+}
+static void speed_save(void) {
+    static const char *WHAT[] = { "laps 1 and 2, as usual", "lap 3, detail fixed", "lap 4, no crew", "lap 5, plain ground", "lap 6, simple scenery" };
+    static char b[18000];
+    int n = sprintf(b, "track %d camera %d weapons %d caravans %d pits %d, %s ground\nmetres: pictures, late; average us of game, drawing, chip; most of a picture; detail\n", level + 1, camMode, opt.weapons, opt.caravans, opt.pits, groundFine ? "fine" : "plain");
+    for (int j = 0; j < 5; j++) {
+        n += sprintf(b + n, "%s\n", WHAT[j]);
+        for (int k = 0; k < 64; k++) { const Spd *q = &spd[j][k]; if (q->n) n += sprintf(b + n, "%4d: %u, %u; %u %u %u; %u; %.2f\n", k * 20, (unsigned)q->n, (unsigned)q->late, (unsigned)(q->sim / q->n), (unsigned)(q->drw / q->n), (unsigned)(q->wt / q->n), (unsigned)q->most, q->det / q->n); }
+    }
+    memset(spd, 0, sizeof spd);
+    char f[40];
+    sprintf(f, "speed-track%d-camera%d.txt", level + 1, camMode);
+    save_file(f, b, n);
+}
+// Remembers per piece of the lap how simple things had to be, and is ready for it the next time round
+static float spotDet[64]; static int tightOn = -1;
+static void mind_detail(u32 busy) {
+    int k = (int)(car.s / 20) & 63, last = (int)(trackLen / 20);
+    if (tightOn != level * 3 + camMode) { tightOn = level * 3 + camMode; for (int i = 0; i < 64; i++) spotDet[i] = 1; }
+    detail = clampd(detail - (busy > 14800 ? 0.03f + (busy - 14800) / 16000.f : busy < 12500 ? -0.003f : 0), 0.3, 1);
+    if (gameState != S_RACING) return;
+    if (busy > 14800) spotDet[k] = MINV(spotDet[k], detail); else if (busy < 12500) spotDet[k] = MINV(1, spotDet[k] + 0.002f);
+    for (int i = 1; i <= 2; i++) detail = MINV(detail, MAXV(detail - 0.02f, spotDet[(k + i) % MINV(64, last + 1)]));
+}
 static void play(int frames) { // the game itself: forever, or a number of pictures for tests
     lastVb = sceDisplayGetVcount();
     double dt = 1 / 60.f;
+    static bool was;
+    FILE *mf = fopen("measure.txt", "r");
+    if (mf) { measure = true; fclose(mf); }
     for (int i = 0; !frames || i < frames; i++) {
         pad_read();
         draw_frame(dt);
         step_game(dt);
         dt = frame_show();
+        if (!driving()) save_due();
+        if (measure) { bool d = driving(); if (d && !counting_down()) speed_note(dt); if (was && !d) speed_save(); was = d; }
         if (dt > 0.02f) late++;
-        // near the limit of 1/60 s? Then nearby things turn into their simple versions sooner, until it fits again
+        // near the limit of 1/60 s? Then nearby things turn into their simple versions sooner, until it fits again: far over means a big step at once
         u32 busy = usSim + usDraw + usWait;
-        if (gameState == S_RACING || gameState == S_TITLE) detail = clampd(detail + (busy > 15800 ? -0.05 : busy < 13000 ? 0.004 : 0), 0.3, 1);
+        if (gameState == S_RACING || gameState == S_TITLE) mind_detail(busy);
+        trying = measure && driving() ? MAXV(0, spd_lap() - 1) : 0;
+        if (measure && driving() && spd_lap()) detail = 0.7f;
         if (wake) { wake = false; scePowerSetClockFrequency(333, 333, 166); if (gameState == S_RACING && !race.finished) enter_pause(); }
     }
 }
 #include "test.c"
 
-static int on_exit_(int a, int b, void *c) { (void)a; (void)b; (void)c; save_wait(); sceKernelExitGame(); return 0; }
+static int on_exit_(int a, int b, void *c) { (void)a; (void)b; (void)c; if (driving()) gameState = S_PAUSED; save_due(); save_wait(); sceKernelExitGame(); return 0; }
 static int on_power(int a, int info, void *c) { (void)a; (void)c; if (info & PSP_POWER_CB_RESUME_COMPLETE) wake = true; return 0; }
 static int callbacks(SceSize a, void *b) {
     (void)a; (void)b;

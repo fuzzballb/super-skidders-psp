@@ -121,8 +121,17 @@ static bool ghost_read(int L, Lap *g, bool all) { // only the time, or the whole
     sceIoClose(f);
     return ok;
 }
+static int ghostDue; // the track whose new ghost still has to be written, from 1
+static void ghost_save(void) {
+    if (!ghostDue || bestLap < 0) return;
+    char n[24];
+    Lap *l = &laps[bestLap];
+    ghost_name(n, ghostDue - 1); ghostDue = 0;
+    save_file(n, l, offsetof(Lap, d) + l->n * sizeof(Moment));
+}
 static void ghosts_load(void) { static Lap *g = &laps[0]; for (int i = 0; i < NLEVEL; i++) ghostTimes[i] = ghost_read(i, g, false) ? g->time : 0; bestLap = -1; }
 static void reset_trial(void) {
+    ghost_save();
     memset(&trialS, 0, sizeof trialS);
     bestLap = -1;
     if (!trial()) return;
@@ -154,12 +163,10 @@ static void trial_line(double time) { // the car crosses the line: a lap ends (t
         double by = had ? (time - laps[bestLap].time) / 1000 : 0;
         if (best && trialS.log) {
             Lap *l = run_lap();
-            char n[24];
             l->magic = GHOST_MAGIC; l->time = (int)(time + 0.5); l->car = ui.car; l->len = (int)(LEVEL_TABLE[level].len * 10);
             bestLap = l - laps;
             ghostTimes[level] = l->time;
-            ghost_name(n, level);
-            save_file(n, l, offsetof(Lap, d) + l->n * sizeof(Moment));
+            ghostDue = level + 1;
             view_ghost(ui.car);
             snd_fanfare(true);
         } else { snd_beep(660, 0.1, TRIANGLE, 0.18, 0); snd_beep(990, 0.16, TRIANGLE, 0.18, 0.1); }
@@ -215,3 +222,23 @@ static bool place_ghost(void) { // puts ghostCar where it was at this moment of 
 #define CUP 6 // races in a championship: the first six tracks, or the new ones
 static int places[NLEVEL];
 static void save_place(int p) { if (!places[level] || p < places[level]) { places[level] = p; prefs_save(); } }
+
+// Not waiting for the others at the end: who is still driving gets the time they were heading for
+static bool can_skip(void) { // not right away: the button may still be down from the race
+    if (gameState != S_RACING || race.finished || !(race.firstFinish > 0)) return false;
+    for (int i = 0; i < race.nResult; i++) if (race.results[i].player) return now_ms() - race.startAbs - race.results[i].time > 1200;
+    return false;
+}
+static void skip_wait(void) {
+    if (!can_skip()) return;
+    double now = now_ms() - race.startAbs, end = race.firstFinish + finish_window() - race.startAbs;
+    for (int i = 0; i < nAi; i++) {
+        Car *a = &ai[i];
+        if (has_finished(a)) continue;
+        double at = (double)a->pathIdx / pathCount, done = progress_of(a->pathIdx, a->lap);
+        if (at < 0.1 && a->reachedFar) done += 1; else if (at > 0.9 && !a->reachedFar) done -= 1; // right at the line, where laps and places don't change at the same moment
+        double t = done > 0.5 ? MAXV(now, now * race.totalLaps / done) : INFINITY;
+        add_result(a, t < end ? t : INFINITY); // too late anyway
+    }
+    finalize_race();
+}
