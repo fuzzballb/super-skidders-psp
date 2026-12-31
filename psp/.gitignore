@@ -1,0 +1,9 @@
+EBOOT.PBP
+PARAM.SFO
+*.elf
+*.prx
+*.o
+*.zip
+src/gen_sim.c
+bake/gen/
+__pycache__/

@@ -1,0 +1,30 @@
+# Super Skidders for the PSP
+
+The same game as the Windows version, rebuilt for the PSP: six tracks, ten cars, quick races and the championship, weapons, caravans and all three cameras. The driving is the PC game's own code (`../src/sim.c`). The picture, sound and menus were made anew, because the PC version's would need far more than a 333 MHz machine with 2 MB of video memory.
+
+## Playing
+
+You need a PSP with custom firmware, or the PPSSPP emulator. Copy the `PSP` folder from the zip to the root of the memory stick and start Super Skidders under Game. It works on every model; those with 64 MB of memory show sharper ground.
+
+| Button | |
+|---|---|
+| Stick or arrows | Steer |
+| ✕ | Accelerate |
+| □ | Brake and reverse |
+| R | Handbrake |
+| △ | Change camera |
+| ○ | Fire (with weapons on) |
+| L | Next weapon |
+| START | Pause |
+
+Settings and lap records are kept in `settings.txt` next to the game.
+
+## Building
+
+With the [PSP toolchain](https://github.com/pspdev/pspdev) installed: `make` builds `EBOOT.PBP`, and `make zip` packs it with the data. `tools/make_data.sh` makes everything in `data/` again from `../build/skidders.dat`; what that needs is listed at its top. The tracks' light is painted into their pictures there, so a change in the PC game's looks means running it again.
+
+`tools/run_test.sh` runs a script of commands in PPSSPP without a window, and saves pictures and timings. The commands are in `src/test.c`.
+
+## Smoothness
+
+The game aims for 60 pictures a second. When one threatens to come late, nearby scenery switches to its simpler shapes sooner until it fits again. Speed has so far only been measured in PPSSPP, which does not imitate the PSP's memory delays.
