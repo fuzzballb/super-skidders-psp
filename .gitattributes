@@ -3,3 +3,5 @@
 *.sh text eol=lf
 *.exe binary
 *.dat binary
+*.bin binary
+*.PBP binary

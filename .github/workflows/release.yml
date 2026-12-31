@@ -1,4 +1,4 @@
-# Makes a release with a ready-to-play zip whenever the number in VERSION changes
+# Makes a release with a ready-to-play PSP zip whenever the number in VERSION changes
 name: Release
 on:
   push:
@@ -17,16 +17,17 @@ jobs:
         run: |
           set -e
           V=$(tr -d '[:space:]' < VERSION)
-          D=SuperSkidders-$V
-          mkdir "$D"
-          cp build/SuperSkidders.exe build/SuperSkidders-Intel.exe build/skidders.dat README.md "$D"
-          cp -r licenses "$D"
-          zip -r "$D-windows.zip" "$D"
+          D=PSP/GAME/SuperSkidders
+          mkdir -p "$D"
+          cp -r psp/EBOOT.PBP psp/data licenses "$D"
+          zip -qr SuperSkidders-PSP.zip PSP
+          unzip -l SuperSkidders-PSP.zip
+          if gh release view "psp-v$V" > /dev/null 2>&1; then echo "Version $V is already published"; exit 0; fi
           cat > notes.md <<'END'
-          Super Skidders as a Windows program, no browser needed.
+          Super Skidders for the PSP: six tracks, ten cars, championship, weapons, caravans and three cameras.
 
-          Download the zip below, unpack it and open `SuperSkidders.exe`. Keep `skidders.dat` next to it. `SuperSkidders-Intel.exe` is the same game on the graphics chip Windows normally picks.
+          Unpack the zip and copy the `PSP` folder to the root of the memory stick, then start Super Skidders under Game. You need a PSP with custom firmware, or the PPSSPP emulator.
 
-          Full screen can be switched in the menu or with F11. The track editor, home-made tracks and your own car files are only in the web version.
+          ✕ accelerate, □ brake, R handbrake, △ camera, ○ fire, L next weapon, START pause.
           END
-          gh release create "v$V" "$D-windows.zip" --target "$GITHUB_SHA" --title "Super Skidders $V" --notes-file notes.md
+          gh release create "psp-v$V" SuperSkidders-PSP.zip --target "$GITHUB_SHA" --title "Super Skidders for PSP $V" --notes-file notes.md
