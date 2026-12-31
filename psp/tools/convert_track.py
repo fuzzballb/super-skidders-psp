@@ -1,4 +1,4 @@
-# convert_track.py <skidders.dat> <baked folder> <out folder> <track 0-5> [trees|pack]
+# convert_track.py <skidders.dat> <baked folder> <out folder> <track 0-11> [trees|pack]
 #   trees: lists the trees bake has to paint.  pack: makes the PSP file
 import sys, os; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from sskd import *; from meshlib import *
@@ -50,19 +50,20 @@ def main():
             for i, (k, _) in enumerate(kinds):
                 for v in (0, 1): hw, hh, cy = view_box(p, k, v); f.write(f"{i} 0 {cy} 0 {hw} {hh} {v} {len(k[1])} " + ' '.join(f'{g} {m}' for g, m in k[1]) + '\n')
         return
-    A = lambda n: p.arr(f'L{L}.{n}'); look = Look(A('look')); fo = File(); say = [f'track {L + 1}:']
+    A = lambda n: p.arr(f'L{L}.{n}'); look = Look(A('look')); look.stars = A('extra')[1]; look.lamps = A('extra')[4:7]; fo = File(); say = [f'track {L + 1}:']
     f4 = lambda a: np.asarray(a, '<f4')
-    for n in 'path pathN pathT curv kerb elev line speed deck bridge ramps rail gates flags look'.split(): fo.add(n, f4(A(n)))
+    for n in 'path pathN pathT curv kerb elev line speed deck bridge ramps rail gates flags look pit extra'.split(): fo.add(n, f4(A(n)))
     h = A('height'); fo.add('height', np.round((h + 16) * 512).astype('<u2'))
     hw = np.maximum(h, WATER).reshape(HN, HN) * HS; ww = A('look')[-1] if A('look')[-1] > .5 else 0
     wy = float([d for d in p.tree(f'L{L}.outer') if d.tag == 'water'][0].local[1, 3])
     hw = np.maximum(h.reshape(HN, HN) * HS, wy)
     halfW, wall = A('look')[25], A('look')[26]
     ground(p, L, bk, fo, hw, A, halfW, say)
-    sky(look, fo); fog = look.tone(look.fog); amb = look.tone(look.light([[0, 1, 0], [0, -1, 0], [1, 0, 0], [0, 0, 1]], 0) ); full = look.tone(look.light([look.sun]))
+    sky(look, fo); fog = look.tone(look.fog); amb = look.tone(look.light([[0, 1, 0], [0, -1, 0], [1, 0, 0], [0, 0, 1]], 0) + (look.lamps * .25 if look.stars else 0)); full = look.tone(look.light([look.sun]))
     g3 = np.memmap(f'{bk}/ground.{L}', 'u1', 'r', shape=(10, 10, 512, 512, 3))[:, :, ::32, ::32].mean((0, 1, 2, 3)) / 255
     fo.add('light', f4(np.concatenate([fog, amb[0], amb[1], full[0], look.sun, [look.fogD], g3])))
     props(p, L, look, fo, say, wall)
+    if ('tree', f'L{L}.city') in p.ents: city(p, L, look, fo, say, A('extra')[3])
     trees(p, L, bk, look, kinds, fo, say)
     n = fo.save(f'{out}/track{L + 1}.bin')
     print(' '.join(say), f'| {n / 1e6:.1f} MB:', ', '.join(f'{k} {len(d) >> 10}K' for k, d in fo.c if len(d) > 60000), flush=True)
@@ -76,6 +77,9 @@ def ground(p, L, bk, fo, hw, A, halfW, say):
     d = np.full((400, 400), 99.); gy, gx = np.mgrid[0:400, 0:400] * .5 + .25
     for q, e in zip(path[::2], dk[::2]):
         if not e: d = np.minimum(d, np.hypot(gx - q[0], gy - q[1]))
+    if len(A('pit')): # the pit lane is looked at from close by too
+        s0, side = A('pit'); N = A('pathN').reshape(-1, 2); st = A('look')[27]
+        for s in np.arange(4, 72, 1.): i = int((s0 + s) / st) % len(path); q = path[i] + N[i] * side * (A('look')[26] + 4.4); d = np.minimum(d, np.hypot(gx - q[0], gy - q[1]))
     for err in (.045, .16):
         m = Mesh(pos, z, z, one, ix); o = np.zeros(ix.size, 'u4'); e = F(); w = np.zeros(1, 'f4')
         # land far from the road may be rougher: its heights count for less
@@ -116,7 +120,13 @@ def ground(p, L, bk, fo, hw, A, halfW, say):
     P_ = Pool(); m.uv = q.astype('f4')
     for k in range(4): a = Mesh(m.pos, m.nrm, m.col * 0 + 1, m.uv, m.ix.reshape(-1, 3)[quad == k]).pack(); P_.group(a, [100, 0, 100], 0, sc=1024.)
     P_.add(fo, 'outer'); say.append(f'around {P_.tris};')
-    im = np.fromfile(f'{bk}/outer.{L}', 'u1').reshape(1024, 1024, 4)[..., :3]; fo.add('outer.x', *[dxt1(q) for q in mips(mips(np.ascontiguousarray(im), 512)[-1], 32)])
+    im = np.fromfile(f'{bk}/outer.{L}', 'u1').reshape(1024, 1024, 4)[..., :3].astype('f4')
+    # the land outside was painted without grass: near the map it takes over the colour of the map's own edge
+    e = g[:, :, ::16, ::16].transpose(0, 2, 1, 3, 4).reshape(320, 320, 3).astype('f4'); yy, xx = np.mgrid[0:1024, 0:1024]; X, Z = (xx + .5) / 1.024 - 400, (yy + .5) / 1.024 - 400; far = np.maximum(np.maximum(-X, X - 200), np.maximum(-Z, Z - 200))
+    ex, ez = (np.clip(v * 1.6, 0, 319).astype(int) for v in (X, Z)); soft = np.array(Image.fromarray(e.astype('u1')).filter(ImageFilter.BoxBlur(9)), 'f4'); near = (far > -3) & (far < 70)
+    own = np.array(Image.fromarray(im.astype('u1')).filter(ImageFilter.BoxBlur(9)), 'f4') # colours just outside, at the nearest point of the edge
+    cx, cz = (np.clip(np.where((v > 0) & (v < 200), v, np.where(v <= 0, -10, 210)) * 1.024 + 409.6, 0, 1023).astype(int) for v in (X, Z)); k = np.clip(soft[ez, ex] / np.maximum(own[cz, cx], 4), .5, 2); w = np.clip(1 - np.maximum(far, 0) / 70, 0, 1)[..., None] ** 1.5
+    im = np.where(near[..., None], im * (1 + (k - 1) * w), im); im = np.clip(im, 0, 255).astype('u1'); fo.add('outer.x', *[dxt1(q) for q in mips(mips(np.ascontiguousarray(im), 512)[-1], 32)])
 def _simp(m, o, err, target=0, rim=None):
     e = F(); w = np.zeros(1, 'f4'); a = np.zeros((len(m.pos), 1), 'f4')
     import meshlib
@@ -144,7 +154,22 @@ def sky(look, fo):
     W, H = 512, 128; a = (np.arange(W) + .5) / W * 2 * np.pi; e = ((np.arange(H) + .5) / H) ** 1.5 * np.pi / 2
     d = np.stack([np.cos(e)[:, None] * np.cos(a), np.repeat(np.sin(e)[:, None], W, 1), np.cos(e)[:, None] * np.sin(a)], -1)
     fo.add('sky', dxt1((look.tone(look.sky(d)) * 255 + .5).astype('u1')))
-RICH = {12: (256, 256), 82: (32, 64), 83: (64, 64), 80: (32, 32), 79: (64, 64), 16: (256, 128), 86: (256, 128), 112: (256, 128), 85: (128, 256)} # maps worth keeping on a PSP; the rest become plain colours
+def city(p, L, look, fo, say, lit): # houses beyond the map, in eight directions. Their windows are one small repeating picture
+    d = next(d for d in p.tree(f'L{L}.city') if d.geo >= 0); cols = np.frombuffer(p.blob(d.colBlob), '<f4').reshape(-1, 3); r = np.random.default_rng(L); by = {}
+    g = geo_mesh(p, d.geo, d.mat); ix = g.ix.reshape(-1, 3); g.ix = ix[g.nrm[ix[:, 0], 1] > -.5].reshape(-1).copy() # nobody sees the bottom
+    for M, c in zip(mats_of(p, d), cols):
+        s = np.linalg.norm(M[:3, :3], axis=0); m = g.at(M); w = np.where(np.abs(g.nrm[:, 0]) > .5, s[2], s[0])
+        m.uv = np.where(np.abs(g.nrm[:, 1:2]) < .5, g.uv * np.round(np.c_[w / 1.9, np.full(len(w), s[1] / 2.1)]) / 8, .004).astype('f4')
+        m.col = np.clip(.62 + .38 * np.tile(c / c.max(), (len(m.pos), 1)), 0, 1); by.setdefault(int((np.arctan2(M[2, 3] - 100, M[0, 3] - 100) / np.pi + 1) * 4) % 8, []).append(m)
+    P_ = Pool(); wall = look.tone((look.light([[1, 0, 0]], 0)) * .2)[0]; im = np.tile(wall, (64, 64, 1)); dark = look.tone(look.zen * .5 + .004); n = []
+    for y in range(8):
+        for x in range(8): im[y * 8 + 2:y * 8 + 6, x * 8 + 2:x * 8 + 6] = look.tone(np.array([1, .68, .34] if r.random() < .72 else [.75, .88, 1.]) * (.35 + .9 * r.random())) if r.random() < lit else dark
+    for q in range(8):
+        a = len(P_.g)
+        if q in by: m = join(by[q]); P_.group(m, [100, 0, 100], 0, 0, m.col, sc=1024., uvs=float(np.ceil(m.uv.max())))
+        n += [a, len(P_.g) - a]
+    P_.add(fo, 'city'); fo.add('city.r', np.array(n, '<u2')); fo.add('city.x', clut8(np.concatenate([(im * 255 + .5).astype('u1'), np.full((64, 64, 1), 255, 'u1')], -1))); say.append(f'city {P_.tris};')
+RICH = {13: (256, 256), 14: (128, 64), 15: (64, 32), 89: (32, 64), 90: (64, 64), 87: (32, 32), 86: (64, 64), 20: (256, 128), 94: (256, 128), 126: (256, 128), 93: (128, 256), 17: (64, 64)} # maps worth keeping on a PSP; the rest become plain colours
 def props(p, L, look, fo, say, wall):
     ref = look.light([look.sun])[0]; tex = []; texd = {}
     def tex_id(m):

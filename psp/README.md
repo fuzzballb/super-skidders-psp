@@ -1,6 +1,6 @@
 # Super Skidders for the PSP
 
-The same game as the Windows version, rebuilt for the PSP: six tracks, ten cars, quick races and the championship, weapons, caravans and all three cameras. The driving is the PC game's own code (`../src/sim.c`). The picture, sound and menus were made anew, because the PC version's would need far more than a 333 MHz machine with 2 MB of video memory.
+The same game as the Windows version, rebuilt for the PSP: twelve tracks, ten cars, quick races, two championships and a time trial, pit stops, weapons, caravans and all three cameras. The driving is the PC game's own code (`../src/sim.c`). The picture, sound and menus were made anew, because the PC version's would need far more than a 333 MHz machine with 2 MB of video memory.
 
 ## Playing
 
@@ -21,7 +21,7 @@ Settings and lap records are kept in `settings.txt` next to the game.
 
 ## Building
 
-With the [PSP toolchain](https://github.com/pspdev/pspdev) installed: `make` builds `EBOOT.PBP`, and `make zip` packs it with the data. `tools/make_data.sh` makes everything in `data/` again from `../build/skidders.dat`; what that needs is listed at its top. The tracks' light is painted into their pictures there, so a change in the PC game's looks means running it again.
+With the [PSP toolchain](https://github.com/pspdev/pspdev) installed: `make` builds `EBOOT.PBP`, and `make zip` packs it with the data. `tools/make_data.sh` makes everything in `data/` again from an export of the web version; how to make that export, and what else it needs, is at its top. The tracks' light is painted into their pictures there, so a change in the game's looks means running it again.
 
 `tools/run_test.sh` runs a script of commands in PPSSPP without a window, and saves pictures and timings. The commands are in `src/test.c`.
 

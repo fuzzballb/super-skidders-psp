@@ -107,9 +107,12 @@ int main(int n, char **v) {
     { Uni *u = mat_uni(postMat[4], "sat"); if (u) pSat = u->d[0]; u = mat_uni(postMat[4], "lift"); if (u) memcpy(pLift, u->d, 12); printf("sat %g lift %g %g %g\n", pSat, pLift[0], pLift[1], pLift[2]); }
     qIdx = 4; targets_make();
     camOrtho = 1;
-    track_load(L); track_check();
+    track_load(L);
+    { int c; char k[32]; sprintf(k, "L%d.track", L); double *t = arr_load(k, &c); if (c != SDF_N * SDF_N * 4) die("road map of %d numbers", c); for (int i = 0; i < c; i++) sdf[i] = (float)t[i]; free(t); } // the web game's own: it knows about the pit lane
+    track_check();
     scenery_light(); scenery_ground();
     scenery_objects();
+    Inst decal = level_tree("decal"); inst_update(&decal);
     nature = level_tree("nature"); inst_update(&nature);
     for (int i = 0; i < side.t->n; i++) if (side.t->nodes[i].inst) for (int k = 0; k < 5; k++) side.t->nodes[i].far[k] = side.t->nodes[i].inst;
     for (int i = 0; i < nature.t->n; i++) { Node *d = &nature.t->nodes[i]; int q = d->parent; if (d->inst) for (int k = 0; k < 5; k++) d->far[k] = d->inst; if (d->geo >= 0 && geos[d->geo].ixCount[0] == 6) nature.n[i].vis = 0; }
@@ -131,6 +134,7 @@ int main(int n, char **v) {
         draw_ground();
         if (!getenv("NOGRASS")) draw_grass();
         draw_items(1000, 1005);
+        nItem = 0; collect(&decal, &cam.f, cam.pos, false); draw_items(0, 1000);
         glBindFramebuffer(GL_FRAMEBUFFER, fbo); glPixelStorei(0x0D05, 1); glReadPixels(0, 0, FS, FS, GL_RGBA, GL_FLOAT, px);
         { static u8 *o; int k = FS / S; if (!o) o = xalloc(S * S * 3); 
 #pragma omp parallel for

@@ -2,7 +2,7 @@
 
 ![Title screen](psp/title.png)
 
-A racing game for the PSP: six tracks, ten cars, quick races and a championship, with weapons and caravans if you like, and three cameras. It is a port of the [Windows version](https://github.com/fuzzballb/super-skidders-c), which itself comes from the [web version](https://github.com/fuzzballb/super-skidders-3d).
+A racing game for the PSP: twelve tracks, ten cars, quick races, two championships and a time trial against the ghost of your best lap, five difficulties, with weapons and caravans if you like, and three cameras. Six of the tracks are the Windows version's; the other six come from the web version, with snow, dirt and a city at night. Drive close behind another car for a slipstream. It is a port of the [Windows version](https://github.com/fuzzballb/super-skidders-c), which itself comes from the [web version](https://github.com/fuzzballb/super-skidders-3d).
 
 ## Playing
 
@@ -19,13 +19,15 @@ Download the zip from [Releases](https://github.com/fuzzballb/super-skidders-psp
 | L | Next weapon |
 | START | Pause |
 
+Races are six laps. With pit stops on, fuel, tyres and bodywork wear on the way, and one stop is usually enough. Turn into the pit lane, roll into your own box under the arrow and let go of the pedals: the crew does the rest. Drive off when it says "Go!", or sooner. Pit stops can be switched off in the menu.
+
 It runs at 60 pictures a second in PPSSPP. It has not been tried on a real PSP yet.
 
 ## What is where
 
 - `psp`: the PSP version. Its [readme](psp/README.md) explains how to build and test it.
-- `src/sim.c`: the driving, shared with the Windows version. The PSP build uses it directly.
-- `build/skidders.dat` and the rest of `src`: the Windows version's models, tracks and code. The PSP's own data is made from these.
+- `src/sim.c`: the driving, shared with the Windows version. The PSP build uses it directly, with pit stops, slipstreams, the time trial and the extra difficulties switched on (`EXTRAS`).
+- `build/skidders.dat` and the rest of `src`: the Windows version's models, tracks and code. The PSP's own data is made from the web version by `psp/tools/make_data.sh`, with the sounds from `src`.
 
 The Windows version's programs, `build.cmd` and `tools` are still here too, but new Windows releases belong in its own repository.
 

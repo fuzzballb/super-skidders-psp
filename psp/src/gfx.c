@@ -8,6 +8,7 @@ static void *file_get(const File *f, const char *name, int *len) {
     die("Missing in the game data: %s", name);
     return 0;
 }
+static bool file_has(const File *f, const char *name) { for (int i = 0; i < f->n; i++) if (!strncmp(f->c[i].name, name, 16)) return true; return false; }
 static void read_all(SceUID q, u8 *o, u32 n, const char *path) { while (n) { u32 k = MINV(n, 512 << 10); if (sceIoRead(q, o, k) != (int)k) die("Can't read %s", path); o += k; n -= k; load_tick(k); } }
 static void file_free(File *f) { free(f->d); free(f->c); memset(f, 0, sizeof *f); }
 // apart: one piece that is only loaded if there is memory to spare, into *extra

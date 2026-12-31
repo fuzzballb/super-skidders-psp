@@ -131,7 +131,7 @@ static void snd_init(void) {
     if (t >= 0) sceKernelStartThread(t, 0, 0);
 }
 static void snd_beep(double f, double dur, int type, double vol, double delay) {
-    if (!snd_alive) return;
+    if (!snd_alive || !(vol > 0.002)) return; // too far away to hear; the fade below cannot start from nothing
     int k = 0;
     for (int i = 0; i < COUNT(beeps); i++) { if (!beeps[i].on) { k = i; break; } if (beeps[i].age > beeps[k].age) k = i; }
     Beep *b = &beeps[k];
@@ -201,7 +201,8 @@ static void snd_showroom(double dt) {
     }
 }
 static void set_tyres(int k, double lv, double fast, double vol, double pan) {
-    double push = lv * (0.45 + 0.55 * fast) * vol, sq = smoothd(0.12, 0.75, lv) * push * (look.wet ? 0.07 : 0.62), sc_ = push * (look.wet ? 0.7 : 0.42), l = sqrt(0.5 - 0.5 * pan), r = sqrt(0.5 + 0.5 * pan);
+    bool soft = look.wet || looseRoad;
+    double push = lv * (0.45 + 0.55 * fast) * vol, sq = smoothd(0.12, 0.75, lv) * push * (soft ? 0.07 : 0.62), sc_ = push * (soft ? 0.7 : 0.42), l = sqrt(0.5 - 0.5 * pan), r = sqrt(0.5 + 0.5 * pan);
     Loop *a = &loops[L_SQ + k], *b = &loops[L_SC + k];
     a->rate = 0.74 + 0.24 * fast + 0.16 * lv; b->rate = 0.7 + 0.7 * fast;
     a->l = sq * l; a->r = sq * r; b->l = sc_ * l; b->r = sc_ * r;

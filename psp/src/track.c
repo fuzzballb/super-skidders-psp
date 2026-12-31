@@ -8,13 +8,13 @@
 #define HN 501
 #define HCELL ((double)MAP_SIZE / (HN - 1))
 #define BRIDGE_H 11.0
-#define NLEVEL 6
+#define NLEVEL 12
 
 typedef struct { int c; double half, low; int a, b; } Bridge;
 typedef struct { int idx; double col, row, nx, ny, dPos, dNeg; } Gate;
 typedef struct {
     V3 sunDir, sunCol; double sunI; V3 zenith, horizon; double cloud; V3 fogCol; double fogD, envI;
-    bool lights, wet; double expo, dust[3];
+    bool lights, wet; double expo, dust[3], stars, snow;
 } Look;
 static int level = -1; // the track now loaded
 static Look look;
@@ -54,6 +54,41 @@ static Proj project_near(double x, double y, int i0, int win, bool groundOnly) {
     }
     return r;
 }
+// ── the pit lane: along from its entry (ds), and out from the middle of the road (w, positive on its side)
+#define PIT_EXT 8.8 // how far the outer wall bulges out
+#define PIT_TAPER 21.0
+#define PIT_FIRST 24.0
+#define PIT_BOX 7.0
+#define PIT_END 54.0 // of the inner wall, which is the ordinary barrier
+#define PIT_LEN 75.0
+static struct { bool on; double s0; int side; } pit;
+static double traction = 1; static int looseRoad; // 1 snow, 2 dirt
+static double pit_ds(double s) { double d = s - pit.s0; return d < 0 ? d + trackLen : d >= trackLen ? d - trackLen : d; }
+static double pit_ease(double ds) { return smoothd(0, PIT_TAPER, ds) * (1 - smoothd(PIT_END, PIT_LEN, ds)); }
+static double pit_ext(double s, double w) { if (!pit.on || w * pit.side <= 0) return 0; double ds = pit_ds(s); return ds > PIT_LEN ? 0 : PIT_EXT * pit_ease(ds); }
+static bool on_pit_tarmac(double s, double w) { if (!pit.on || w * pit.side < halfW) return false; double ds = pit_ds(s); return ds < PIT_LEN && (ds < PIT_TAPER || ds > PIT_END || w * pit.side > wallDist); }
+static double barrier_at(double s, double w, double gap, double *dir) { // how far something pokes through the nearest barrier, and which way that is
+    double a = fabs(w), lim = wallDist - gap;
+    *dir = signd(w);
+    if (pit.on && w * pit.side > 0) {
+        double ds = pit_ds(s);
+        if (ds < PIT_LEN) {
+            bool walled = ds > PIT_TAPER && ds < PIT_END;
+            if (walled && a > wallDist && a < wallDist + gap) { *dir = -*dir; return wallDist + gap - a; }
+            if (!walled || a > wallDist) lim += PIT_EXT * pit_ease(ds);
+        }
+    }
+    return a - lim;
+}
+static void pit_point(double ds, double w, double *p) {
+    double f = (pit.s0 + ds) / pathStep, o = w * pit.side;
+    int i = (int)floor(f);
+    double t = f - i;
+    i = imod(i, pathCount);
+    int j = i + 1 == pathCount ? 0 : i + 1;
+    for (int k = 0; k < 2; k++) p[k] = lerpd(path[i][k] + pathN[i][k] * o, path[j][k] + pathN[j][k] * o, t);
+}
+static double pit_angle(double ds) { int i = imod((int)floor((pit.s0 + ds) / pathStep + 0.5), pathCount); return atan2(pathT[i][1], pathT[i][0]); }
 static int nearest_path(double col, double row) {
     int best = 0;
     double bd = 1e18;
@@ -64,10 +99,10 @@ static int nearest_path_near(double col, double row, int from, int win) {
     int best = from;
     double bd = 1e18;
     for (int o = -win; o <= win; o++) { int j = imod(from + o, pathCount); double dx = path[j][0] - col, dy = path[j][1] - row, d = dx * dx + dy * dy; if (d < bd) { bd = d; best = j; } }
-    return bd > 100 ? nearest_path(col, row) : best;
+    return bd > (pit.on && pit_ds(best * pathStep) < PIT_LEN ? 480 : 100) ? nearest_path(col, row) : best;
 }
 static double road_dist(double x, double y, int pi) { return fabs(project_near(x, y, pi, 9, false).w); }
-static bool on_tarmac(double x, double y, int pi) { return road_dist(x, y, pi) < halfW + 0.9; }
+static bool on_tarmac(double x, double y, int pi) { Proj p = project_near(x, y, pi, 9, false); return fabs(p.w) < halfW + 0.9 || on_pit_tarmac(p.s, p.w); }
 static double road_kerb(double x, double y, int pi) { Proj p = project_near(x, y, pi, 9, false); return deckAt[p.i] ? 0 : pathKerb[p.i]; }
 
 #define HV(k) (hGrid[k] * (1 / 512.f) - 16)
@@ -122,6 +157,9 @@ static void track_data(int L) {
     look.lights = *q++ > 0; look.wet = *q++ > 0; look.expo = *q++;
     for (int i = 0; i < 3; i++) look.dust[i] = *q++;
     halfW = *q++; wallDist = *q++; pathStep = *q++; trackLen = *q++; levelLaps = (int)*q++; aiPace = *q++; gripMul = *q++; waterY = *q++;
+    d = ARR("pit"); pit.on = n > 0;
+    if (pit.on) { pit.s0 = d[0]; pit.side = d[1] < 0 ? -1 : 1; }
+    d = ARR("extra"); looseRoad = (int)d[0]; look.stars = d[1]; look.snow = d[2]; traction = d[7];
     q = ARR("light");
     light.fog = VEC(); light.up = VEC(); light.down = VEC(); light.sun = VEC(); light.dir = VEC(); light.fogD = *q++; light.ground = VEC();
     level = L;

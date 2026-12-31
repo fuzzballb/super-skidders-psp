@@ -3,6 +3,8 @@ static double gtime; // seconds of play, for blinking things
 static int camMode;
 static const char *CAMS[] = { "Classic", "Chase", "Bonnet" };
 
+static bool far_view(void) { return cam.pos.y < 0 || cam.up.y > 0.8f; } // the horizon is in the picture
+
 // ── particles
 typedef struct { double x, y, z, vx, vy, vz, s, gs, a, life, c[3], drag, age; bool spark, clear; } Puff;
 #define FXN 200
@@ -16,6 +18,7 @@ static void fx_dust(double col, double row, double h, int n, const double *rgb) 
 static void fx_smoke(const double *p, double h, double level_, double vx, double vy) {
     bool w = look.wet;
     if (rnd01() < 0.45) return;
+    if (looseRoad) { fx_dust(p[0], p[1], h, 1, look.dust); return; }
     PUFF(.x = p[0] + rndc(0.2), .y = h * HS + 0.1, .z = p[1] + rndc(0.2), .vx = vx * 0.22 + rndc(0.7), .vy = 0.35 + rnd01() * 0.4, .vz = vy * 0.22 + rndc(0.7), .s = 0.2, .gs = 1.25, .a = 0.32 + 0.34 * level_, .life = 1 + rnd01() * 1.1, .c = { w ? 0.62 : 0.7, w ? 0.66 : 0.7, w ? 0.7 : 0.72 }, .drag = 1.6);
 }
 static void fx_sparks(double col, double row, double h, int n, double vx, double vy) {
@@ -94,6 +97,15 @@ static void fx_draw(void) {
     blend(0);
 }
 
+// What lies flat on the road (shadows, skid marks, light) is pulled a little towards the camera. It stays
+// in the same place in the picture, but the road, which is drawn with fewer points than the car drives on, can't cover it
+static void set_flat_model(void) {
+    float k = far_view() ? 0.045f : 0.014f;
+    M4 m = m4_scale(1 - k, 1 - k, 1 - k);
+    m.m[12] = cam.pos.x * k; m.m[13] = cam.pos.y * k; m.m[14] = cam.pos.z * k;
+    set_model(&m);
+}
+
 // ── skid marks: the newest pushes out the oldest
 #define SKID_SET 48
 #define SKID_SETS 24
@@ -107,15 +119,14 @@ static void skid_add(const double *a, const double *b, double lv) {
     SV *o = (SV *)((u32)&skidV[k][i0 * 6] | 0x40000000);
     if (!i0) skidS[k].lo = skidS[k].hi = v3(a[0], world_y(a[0], a[1]), a[1]);
     float ya = MAXV(world_y(a[0], a[1]), WATER_LEVEL * HS) + 0.035f, yb = MAXV(world_y(b[0], b[1]), WATER_LEVEL * HS) + 0.035f;
-    u32 c = (u32)(clampd(0.3 * lv + 0.08, 0, 1) * 1.5 * 255) << 24 | 0x0a0808;
+    u32 c = (u32)(clampd(0.3 * lv + 0.08, 0, 1) * (looseRoad ? 0.8 : 1.5) * 255) << 24 | 0x0a0808;
     SV q[4] = { { c, a[0] + nx, ya, a[1] + ny }, { c, a[0] - nx, ya, a[1] - ny }, { c, b[0] + nx, yb, b[1] + ny }, { c, b[0] - nx, yb, b[1] - ny } };
     static const u8 I[] = { 0, 2, 1, 1, 2, 3 };
     for (int i = 0; i < 6; i++) o[i] = q[I[i]];
     skidS[k].lo = v3(MINV(skidS[k].lo.x, b[0]), MINV(skidS[k].lo.y, yb), MINV(skidS[k].lo.z, b[1])); skidS[k].hi = v3(MAXV(skidS[k].hi.x, b[0]), MAXV(skidS[k].hi.y, yb), MAXV(skidS[k].hi.z, b[1]));
 }
 static void skid_draw(void) {
-    M4 id = m4_id();
-    set_model(&id); tex_bind(0, 1); set_cull(false); blend(1);
+    set_flat_model(); tex_bind(0, 1); set_cull(false); blend(1);
     for (int i = 0; i < SKID_SETS; i++) {
         if (!skidS[i].n) continue;
         V3 c = vmul(vadd(skidS[i].lo, skidS[i].hi), 0.5);
@@ -131,7 +142,7 @@ static void fx_clear(void) { nPuff = 0; for (int i = 0; i < SKID_SETS; i++) skid
 enum { K_BODY, K_HUB, K_SPIN = 5, K_HULK = 9, K_TAIL, K_HEAD, K_BEA, K_TILT = 14, K_PIECE = 20 };
 typedef struct { V3 at, v, axis, pos; double r, spin, age; M4 rot; int pi; bool active, burns, still; } Piece;
 typedef struct {
-    File f; Mesh m; const u16 *range;
+    File f; Mesh m; const u16 *range, *show; // show: wheels for the showroom
     Pic tex[8];
     int id, nWheel, nPiece, nBea; bool van;
     double r, lamp[3], eye[2], tall, M, sc, pitch, roll, heave, vh, lastV, nx, nz, tail, spinA, steerA;
@@ -167,7 +178,7 @@ static Model *model_get(int id, bool van) {
     file_load(&m->f, k, 0, 0);
     m->id = id; m->van = van;
     m->m = mesh_get(&m->f, "m");
-    m->range = file_get(&m->f, "range", 0);
+    m->range = file_get(&m->f, "range", 0); m->show = file_get(&m->f, "show", 0);
     pics_get(&m->f, "tx", "x", m->tex, COUNT(m->tex), false);
     float *d = file_get(&m->f, "info", 0);
     m->r = d[0]; for (int i = 0; i < 3; i++) m->lamp[i] = d[1 + i];
@@ -184,7 +195,7 @@ static void view_race_cars(void) {
     view_clear_wrecks();
     nView = 0;
     for (int i = 0; i < nAi; i++) { View v = { &ai[i], model_get(ai[i].model, false) }; views[nView++] = v; }
-    if (nAi == 3) { View v = { &car, model_get(car.model, false) }; views[nView++] = v; }
+    if (nAi < 4) { View v = { &car, model_get(car.model, false) }; views[nView++] = v; }
     nCarView = nView;
     for (int i = 0; i < nCarView; i++) if (views[i].o->van) { View v = { views[i].o->van, model_get(views[i].o->model, true) }; views[nView++] = v; }
     for (int i = 0; i < nView; i++) model_rest(views[i].m);
@@ -261,9 +272,10 @@ static void lights_on(V3 up, V3 sun_, V3 dir) {
     sceGuLightMode(GU_SEPARATE_SPECULAR_COLOR);
     sceGuColorMaterial(GU_AMBIENT | GU_DIFFUSE);
 }
+static bool ghosting;
 static void lights_off(void) { sceGuDisable(GU_LIGHTING); sceGuDisable(GU_ALPHA_TEST); }
-static void draw_model(Model *m, int lod, bool wreck) {
-    const u16 *r = m->range + lod * 10;
+static void draw_model(Model *m, int lod, bool wreck, bool show) {
+    const u16 *r = m->range + lod * 10, *wh = show ? m->show : r + 2;
     M4 s = m4_scale(m->sc, m->sc, m->sc), a;
     if (wreck) { a = m4_mul(&m->tilt, &s); set_model(&a); for (int i = 0; i < m->range[21]; i++) model_group(m, &m->m.g[m->range[20] + i]); return; }
     M4 b = m4_mul(&m->body, &s), t = m4_mul(&m->tilt, &s);
@@ -272,6 +284,7 @@ static void draw_model(Model *m, int lod, bool wreck) {
         const Group *g = &m->m.g[r[0] + i];
         int k = g->kind == K_TILT;
         if (k != was) { set_model(k ? &t : &b); was = k; }
+        if (g->flags & 1 && ghosting) continue; // no glass
         if (g->flags & 1) { blend(1); sceGuDepthMask(GU_TRUE); sceGuDisable(GU_ALPHA_TEST); }
         model_group(m, g);
         if (g->flags & 1) { blend(0); sceGuDepthMask(GU_FALSE); sceGuEnable(GU_ALPHA_TEST); }
@@ -283,7 +296,7 @@ static void draw_model(Model *m, int lod, bool wreck) {
         M4 z = m4_rotz(-m->spinA * (i & 1 ? -1 : 1));
         a = m4_mul(&a, &z);
         set_model(&a);
-        for (int k = 0; k < r[3 + i * 2]; k++) model_group(m, &m->m.g[r[2 + i * 2] + k]);
+        for (int k = 0; k < wh[1 + i * 2]; k++) model_group(m, &m->m.g[wh[i * 2] + k]);
     }
 }
 
@@ -341,18 +354,19 @@ static void update_wrecks(double dt) {
     }
     flash.i *= exp(-dt * 7);
 }
+static bool can_wreck(void) { return opt.weapons || opt.pits; }
 static void draw_cars(void) {
     lights_on(light.up, light.sun, light.dir);
     for (int i = 0; i < nView; i++) {
         Model *m = views[i].m;
         Car *o = views[i].o;
         V3 p = v3(m->root.m[12], m->root.m[13] + 0.5f, m->root.m[14]);
-        bool dead = wreck_of(o) > 0 && opt.weapons;
+        bool dead = wreck_of(o) > 0 && can_wreck();
         if (m->shown && in_frustum(&cam.f, p, 2.2) && !(camMode == 2 && o == &car && gameState != S_TITLE && !dead)) {
             double px = 2 * m->M / (cam_depth(p) * tan(cam.fov * PI / 360)) * SH / 2;
-            draw_model(m, px > (o == &car ? 24 : 46 / detail) ? 0 : 1, dead);
+            draw_model(m, px > (o == &car ? 24 : 46 / detail) ? 0 : 1, dead, false);
         }
-        if (opt.weapons) for (int k = 0; k < m->nPiece; k++) {
+        if (can_wreck()) for (int k = 0; k < m->nPiece; k++) {
             Piece *q = &m->piece[k];
             if (!q->active || !in_frustum(&cam.f, q->pos, 0.8)) continue;
             double k2 = 4 * m->M * (q->age > 6 ? 7 - q->age : 1);
@@ -364,9 +378,67 @@ static void draw_cars(void) {
     }
     lights_off();
 }
+// The ghost: first only its depth, so you never see the seats through the doors, then half see-through
+static Model ghostM; static bool ghostShown;
+static void view_ghost(int k) { ghostShown = false; ghostM.id = -1; if (k >= 0) { ghostM = *model_get(k, false); model_rest(&ghostM); memset(&ghostCar, 0, sizeof ghostCar); } }
+static void pose_ghost(double dt) { if ((ghostShown = ghostM.id >= 0 && place_ghost())) pose_car(&ghostCar, &ghostM, dt); }
+static void draw_ghost(void) {
+    if (!ghostShown) return;
+    V3 p = v3(ghostM.root.m[12], ghostM.root.m[13] + 0.5f, ghostM.root.m[14]);
+    double k = 0.6 * lerpd(camMode == 2 ? 0.05 : 0.3, 1, smoothd(1, 4.5, hypot(ghostCar.col - car.col, ghostCar.row - car.row))); // fades when it drives through you
+    if (!in_frustum(&cam.f, p, 2.2)) return;
+    int q = (int)(255 * k), lod = 2 * ghostM.M / (cam_depth(p) * tan(cam.fov * PI / 360)) * SH / 2 > 46 / detail ? 0 : 1;
+    lights_on(vadd(light.up, v3(0.35, 0.45, 0.6)), light.sun, light.dir);
+    ghosting = true;
+    sceGuPixelMask(0xffffffff);
+    draw_model(&ghostM, lod, false, false);
+    sceGuPixelMask(0);
+    sceGuEnable(GU_BLEND); sceGuDisable(GU_DITHER); sceGuBlendFunc(GU_ADD, GU_FIX, GU_FIX, q * 0x010101, (255 - q) * 0x010101);
+    draw_model(&ghostM, lod, false, false);
+    blend(0);
+    ghosting = false;
+    lights_off();
+}
+// Faint stripes of air, streaming from the car in front past the one behind
+#define AIRN 22
+static void draw_air(double dt) {
+    static struct { float l, h, u, v, len, k; } seed[AIRN * 4]; static bool made;
+    if (!made) { made = true; for (int i = 0; i < AIRN * 4; i++) { double t = rnd01() * PI, g = 0.92 + rnd01() * 0.35; seed[i].l = cos(t) * 0.78 * g; seed[i].h = 0.16 + sin(t) * 0.86 * g; seed[i].u = rnd01(); seed[i].v = 0.75 + rnd01() * 0.5; seed[i].len = 0.8 + rnd01() * 1.5; seed[i].k = 0.5 + rnd01() * 0.5; } }
+    Car *f[5];
+    int nf = gameState == S_RACING || gameState == S_PAUSED ? racers(f) : on_road(f), n = 0;
+    SV *v = 0;
+    for (int c = 0; c < nf && c < 4; c++) {
+        Car *o = f[c], *t = o->lastTow;
+        if (!t || o->wake < 0.03 || !in_frustum(&cam.f, v3(o->col, altitude(o) * HS, o->row), 8)) continue;
+        Car *tail = t->van ? t->van : t;
+        double end = o->van ? 6 : 2.6, ax = tail->col - cos(tail->angle) * 1.2, az = tail->row - sin(tail->angle) * 1.2, ay = altitude(tail) * HS, bx = o->col - cos(o->angle) * end, bz = o->row - sin(o->angle) * end, by = altitude(o) * HS;
+        double L = hypot(bx - ax, bz - az), nx = -(bz - az) / L, nz = (bx - ax) / L;
+        if (L < 2 || L > 26) continue;
+        if (!v) v = sceGuGetMemory(AIRN * 4 * 4 * sizeof(SV));
+        for (int i = c * AIRN; i < (c + 1) * AIRN; i++) {
+            seed[i].u += dt * seed[i].v * 17 / L;
+            if (seed[i].u > 1) seed[i].u -= (int)seed[i].u;
+            double u0 = seed[i].u, u1 = MINV(1, u0 + seed[i].len / L), k = 0.6 * seed[i].k * o->wake * MINV(1, u0 * 7) * MINV(1, (1 - u0) * 5) * (o == &car || t == &car ? 1 : 0.7);
+            SV q[3];
+            for (int e = 0; e < 3; e++) { // clear at both ends; the wake opens a little towards the back
+                double u = lerpd(u0, u1, e * 0.5), w = seed[i].l * (0.82 + 0.3 * u);
+                SV p = { (e == 1 ? (u32)(255 * clampd(k, 0, 1)) << 24 : 0) | 0xf2e0d1, lerpd(ax, bx, u) + nx * w, lerpd(ay, by, u) + seed[i].h * (0.9 + 0.2 * u), lerpd(az, bz, u) + nz * w };
+                q[e] = p;
+            }
+            v[n++] = q[0]; v[n++] = q[1]; v[n++] = q[1]; v[n++] = q[2];
+        }
+    }
+    if (!n) return;
+    M4 id = m4_id();
+    set_model(&id); tex_bind(0, 1); blend(1);
+    sceGuDrawArray(GU_LINES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, n, 0, v);
+    stat.draws++;
+    blend(0);
+}
 static void draw_shadows(void) {
     if (!nView) return;
-    FV *v = sceGuGetMemory(nView * 6 * sizeof(FV));
+    enum { SEG = 5 }; // pieces along the car, so the shadow bends with the road
+    FV *v = sceGuGetMemory(nView * (SEG * 6) * sizeof(FV));
     int n = 0;
     double sx = -light.dir.x / MAXV(0.35, light.dir.y), sz = -light.dir.z / MAXV(0.35, light.dir.y);
     for (int i = 0; i < nView; i++) {
@@ -374,18 +446,16 @@ static void draw_shadows(void) {
         if (!m->shown || !in_frustum(&cam.f, v3(o->col, ground_at(o) * HS, o->row), 2)) continue;
         double c = cos(o->angle), s = sin(o->angle), up = 0.28 + air_clearance(o) * HS, x = o->col + sx * up, z = o->row + sz * up, hl = (m->hi.x - m->lo.x) / 2 * m->M * 1.25, hw = (m->hi.z - m->lo.z) / 2 * m->M * 1.35, mid = (m->hi.x + m->lo.x) / 2 * m->M;
         u32 cl = (u32)(clampd(205 - up * 60, 40, 200)) << 24;
-        static const signed char Q[4][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, 1 } }; static const u8 I[] = { 0, 1, 2, 0, 2, 3 };
-        FV q[4];
-        for (int k = 0; k < 4; k++) {
-            double a = mid + Q[k][0] * hl, b = Q[k][1] * hw, px = x + c * a - s * b, pz = z + s * a + c * b;
-            FV w = { Q[k][0] > 0 ? 16128 : 256, Q[k][1] > 0 ? 16128 : 256, cl, px, terrain_height(px, pz, o->pi) * HS + 0.045f, pz };
-            q[k] = w;
+        FV q[SEG + 1][2];
+        for (int e = 0; e <= SEG; e++) for (int k = 0; k < 2; k++) {
+            double a = mid + (e * (2.f / SEG) - 1) * hl, b = (k * 2 - 1) * hw, px = x + c * a - s * b, pz = z + s * a + c * b;
+            FV w = { 256 + e * 15872 / SEG, k ? 16128 : 256, cl, px, terrain_height(px, pz, o->pi) * HS + 0.045f, pz };
+            q[e][k] = w;
         }
-        for (int k = 0; k < 6; k++) v[n++] = q[I[k]];
+        for (int e = 0; e < SEG; e++) { v[n++] = q[e][0]; v[n++] = q[e + 1][0]; v[n++] = q[e + 1][1]; v[n++] = q[e][0]; v[n++] = q[e + 1][1]; v[n++] = q[e][1]; }
     }
     if (!n) return;
-    M4 id = m4_id();
-    set_model(&id); tex_bind(&fxPic, 1); set_cull(false); blend(1);
+    set_flat_model(); tex_bind(&fxPic, 1); set_cull(false); blend(1);
     sceGuDrawArray(GU_TRIANGLES, FV_TYPE, n, 0, v);
     stat.tris += n / 3; stat.draws++;
     blend(0);
@@ -394,8 +464,7 @@ static void draw_shadows(void) {
 static void draw_beams(void) {
     if (!look.lights) return;
     enum { R = 8, C = 9 };
-    M4 id = m4_id();
-    set_model(&id); tex_bind(&fxPic, 1); set_cull(false);
+    set_flat_model(); tex_bind(&fxPic, 1); set_cull(false);
     sceGuEnable(GU_BLEND);
     sceGuBlendFunc(GU_ADD, GU_DST_COLOR, GU_FIX, 0, 0xffffff);
     for (int i = 0; i < nCarView; i++) {
@@ -403,12 +472,16 @@ static void draw_beams(void) {
         if (o->wreck > 0 || !views[i].m->shown) continue;
         double c = cos(o->angle), s = sin(o->angle);
         if (!in_frustum(&cam.f, v3(o->col + c * 8, ground_at(o) * HS, o->row + s * 8), 10)) continue;
-        double deck = o->deck ? ground_at(o) : 0;
         FV g[R][C], *v = sceGuGetMemory((R - 1) * (C - 1) * 6 * sizeof(FV));
         int n = 0;
+        double deck[R]; // a bridge can be arched, and starts some way ahead
+        int way = pathT[o->pi][0] * c + pathT[o->pi][1] * s > 0 ? 1 : -1;
+        bool on = o->deck;
+        for (int k = 1; k < 5; k++) on |= deckAt[imod(o->pi + way * (int)(k * 4.5f / pathStep), pathCount)];
+        for (int y = 0; on && y < R; y++) { double f = (double)y / (R - 1), a = 1 + f * f * 9 + f * 8; deck[y] = terrain_height(o->col + c * a, o->row + s * a, imod(o->pi + (int)(a / pathStep) * way, pathCount)); }
         for (int y = 0; y < R; y++) for (int x = 0; x < C; x++) {
             double f = (double)y / (R - 1), a = 1 + f * f * 9 + f * 8, w = (0.9 + a * 0.24) * (x / (C - 1.f) * 2 - 1), px = o->col + c * a - s * w, pz = o->row + s * a + c * w;
-            FV q = { 16384 + 256 + x * 15872 / (C - 1), 16384 + 256 + y * 15872 / (R - 1), 0xffb0e0ff, px, (o->deck ? deck : MAXV(raw_height(px, pz), WATER_LEVEL)) * HS + 0.09f, pz };
+            FV q = { 16384 + 256 + x * 15872 / (C - 1), 16384 + 256 + y * 15872 / (R - 1), 0xffb0e0ff, px, (on ? deck[y] : MAXV(raw_height(px, pz), WATER_LEVEL)) * HS + 0.09f, pz };
             // blending multiplies by the colour alone, so the beam's shape goes in the colour
             double e = (1 - smoothd(0.2, 1, fabs(x / (C - 1.f) * 2 - 1))) * smoothd(0, 0.16, f) * (1 - smoothd(0.1, 1, f)) * 0.8;
             int k = (int)(255 * e);
@@ -462,6 +535,7 @@ static struct {
     TreeAt *tree; TreeCell *tc; int nTc; TreeKind *tk;
     Mesh flag, train; float (*flagP)[3]; int nFlagP; float (*lamp)[5]; int nLamp;
     struct { float c[3]; u16 a, n; } *wagon; int nWagon;
+    Mesh city; u16 *cityR; Pic cityP;
 } sc;
 static void track_free(void) { sceGuSync(0, 0); file_free(&trackF); free(groundFine); groundFine = 0; }
 static void scenery_load(void) {
@@ -484,11 +558,81 @@ static void scenery_load(void) {
     sc.tree = file_get(f, "trees", 0); sc.tc = file_get(f, "trees.c", &n); sc.nTc = n / sizeof(TreeCell); sc.tk = file_get(f, "trees.k", 0);
     sc.flag = mesh_get(f, "flag"); sc.flagP = file_get(f, "flag.p", &n); sc.nFlagP = n / 12;
     sc.lamp = file_get(f, "lamps", &n); sc.nLamp = n / 20;
+    memset(&sc.city, 0, sizeof sc.city);
+    if (look.stars && file_has(f, "city.r")) { sc.city = mesh_get(f, "city"); sc.cityR = file_get(f, "city.r", 0); sc.cityP = pic8(64, 64, file_get(f, "city.x", 0), true); }
     sc.train = mesh_get(f, "train"); sc.wagon = file_get(f, "train.t", &n); sc.nWagon = n / 16;
     sceKernelDcacheWritebackAll();
 }
 static double fade = 1;
-static bool far_view(void) { return cam.pos.y < 0 || cam.up.y > 0.8f; } // the horizon is in the picture
+// ── the pit crew: every pose is a small shape of its own, in four teams' colours
+static File crewF; static Mesh crewM; static u8 *crewV[4]; static u32 crewC[4];
+static void crew_load(void) {
+    int n;
+    file_load(&crewF, "data/crew.bin", 0, 0);
+    crewM = mesh_get(&crewF, "m");
+    file_get(&crewF, "m.v", &n);
+    for (int b = 0; b < 4; b++) { crewV[b] = memalign(64, n); if (!crewV[b]) die("Out of memory for the pit crew"); memcpy(crewV[b], crewM.v, n); crewC[b] = 0; }
+}
+static void crew_dress(void) { // the white cloth takes the colour of the car
+    static const u32 IDLE[4] = { 0x2f6fd0, 0x2fa04a, 0xd08a2f, 0xc83a3a };
+    if (!pit.on || !opt.pits) return;
+    for (int b = 0; b < 4; b++) {
+        u32 c = b < nAi ? ai[b].color : b == nAi ? car.color : IDLE[b];
+        if (c == crewC[b]) continue;
+        crewC[b] = c;
+        u16 q = (c >> 19 & 31) | (c >> 10 & 63) << 5 | (c >> 3 & 31) << 11;
+        for (int i = 0; i < crewM.n; i++) {
+            const Group *g = &crewM.g[i];
+            for (int k = 0; k < g->nv; k++) { u16 *o = (u16 *)(crewV[b] + g->v + k * g->stride), was = *(u16 *)(crewM.v + g->v + k * g->stride); *o = was == 0xffff ? q : was; }
+        }
+    }
+    sceKernelDcacheWritebackAll();
+}
+static void draw_crew(void) {
+    if (!crew_here()) return;
+    double p[2];
+    pit_point(PIT_LEN / 2, wallDist + PIT.stall, p);
+    V3 mid = v3(p[0], world_y(p[0], p[1]) + 1, p[1]);
+    if (vlen(vsub(mid, cam.pos)) > 150 || !in_frustum(&cam.f, mid, 22)) return;
+    lights_on(light.up, light.sun, light.dir);
+    sceGuModelColor(0, 0xffffff, 0xffffff, 0x101010);
+    double f = 1 / tan(cam.fov * PI / 360) * SH / 2;
+    for (int i = 0; i < 24; i++) {
+        const Man *m = &crew[i];
+        V3 at = v3(m->x, m->y + 0.7f, m->z);
+        if (!in_frustum(&cam.f, at, 1.2)) continue;
+        int fuel = m->role == 5, top = !m->role, k = top ? 1 : fuel ? 11 : 0;
+        if (m->st == M_RUN) k = top ? 4 : fuel ? 12 : m->step < PI ? 2 : 3;
+        else if (m->st == M_WORK) k = top ? 7 : fuel ? 6 : 5;
+        else if (m->st == M_FLY) k = 8; else if (m->st == M_PERCH) k = 9; else if (m->st == M_HOP) k = 2; else if (m->st == M_DOWN) k = m->t < 1.2f ? 10 : 0;
+        double d = cam_depth(at), px = 1.3f / MAXV(0.3f, d) * f;
+        if (px < 3) continue;
+        const Group *g = &crewM.g[k * 2 + (px < 30)];
+        M4 t = m4_trans(m->x, m->y, m->z), r = m4_roty(-m->a), a = m4_mul(&t, &r), s = m4_scale(4, 4, 4);
+        if (m->st == M_FLY) { M4 u = m4_trans(0, 0.45, 0), z = m4_rotz(m->turn), w = m4_trans(0, -0.45, 0); a = m4_mul(&a, &u); a = m4_mul(&a, &z); a = m4_mul(&a, &w); }
+        else if (m->st == M_RUN) a.m[13] += 0.04f * fabs(sin(m->step));
+        a = m4_mul(&a, &s);
+        set_model(&a);
+        Mesh q = crewM;
+        q.v = crewV[m->box];
+        draw_group(&q, g, 0, &a, false);
+    }
+    lights_off();
+    // an arrow over your own box while you look for it
+    if (pitting() && !race.finished && pit_ds(car.s) < box_ds(car.box) + 1 && !(in_lane(&car) && in_box(&car)) && (in_lane(&car) || MINV(MINV(car.fuel, car.tyres), car.armour) < 45)) {
+        static const signed char Q[5][3] = { { 0, -4, 0 }, { 3, 4, 3 }, { -3, 4, 3 }, { -3, 4, -3 }, { 3, 4, -3 } };
+        static const u8 I[18] = { 0, 1, 2, 0, 2, 3, 0, 3, 4, 0, 4, 1, 1, 2, 3, 1, 3, 4 };
+        static const u32 C[6] = { 0xff2eb2ff, 0xff1890e0, 0xff1070b8, 0xff1890e0, 0xff60ccff, 0xff60ccff };
+        SV *v = sceGuGetMemory(18 * sizeof(SV));
+        pit_point(box_ds(car.box), wallDist + PIT.stall, p);
+        double y = world_y(p[0], p[1]) + 2.5 + sin(fmod(gtime * 5, PI * 2)) * 0.25, c = cos(fmod(gtime * 2.5, PI * 2)), s = sin(fmod(gtime * 2.5, PI * 2));
+        for (int i = 0; i < 18; i++) { const signed char *q = Q[I[i]]; SV w = { C[i / 3], p[0] + (q[0] * c - q[2] * s) * 0.13f, y + q[1] * 0.13f, p[1] + (q[0] * s + q[2] * c) * 0.13f }; v[i] = w; }
+        M4 id = m4_id();
+        set_model(&id); tex_bind(0, 1); set_cull(false);
+        sceGuDrawArray(GU_TRIANGLES, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, 18, 0, v);
+        stat.tris += 6; stat.draws++;
+    }
+}
 static bool near_edge(V3 c, double r) { return far_view() && cam_depth(c) - r < 1.6f; } // the high camera never comes that close
 static void draw_ground(void) {
     set_cull(true);
@@ -543,6 +687,70 @@ static void draw_outer(void) {
         if (on) draw_group(&sc.outer, &sc.outer.g[i], &sc.outerP, &m, true);
     }
 }
+static void draw_city(void) { // houses beyond the map, in eight directions
+    if (!sc.city.n || !far_view()) return;
+    M4 m = m4_scale(1024, 1024, 1024);
+    m.m[12] = m.m[14] = 100;
+    set_model(&m);
+    for (int i = 0; i < 8; i++) {
+        double a = (i - 3.5) * PI / 4;
+        bool on = false;
+        for (int k = 0; k < 6 && !on; k++) { double b = a + (k % 3 - 1) * 0.3, r = k < 3 ? 190 : 340; on = in_frustum(&cam.f, v3(100 + cos(b) * r, 25, 100 + sin(b) * r), 75); }
+        if (on) for (int j = 0; j < sc.cityR[i * 2 + 1]; j++) draw_group(&sc.city, &sc.city.g[sc.cityR[i * 2] + j], &sc.cityP, &m, false); // small and far away: nothing to cut
+    }
+}
+static void draw_stars(void) { // and the moon, where the sun would be
+    enum { N = 170 };
+    static float at[N][3]; static u32 cl[N]; static bool made;
+    if (!made) {
+        made = true;
+        u32 r = 7;
+        for (int i = 0; i < N; i++) {
+#define R01 ((r = r * 1664525u + 1013904223u) >> 8) / 16777216.f
+            float a = R01 * PI * 2, e = asin(0.1f + 0.85f * R01), k = R01;
+            k = 0.3f + 0.7f * k * k;
+            at[i][0] = cos(e) * cos(a); at[i][1] = sin(e); at[i][2] = cos(e) * sin(a);
+            cl[i] = 0xff000000 | (u32)(255 * k) << 16 | (u32)(235 * k) << 8 | (u32)(220 * k);
+        }
+    }
+    double R = cam.far_ * 0.85;
+    SV *v = sceGuGetMemory(N * sizeof(SV));
+    for (int i = 0; i < N; i++) { SV q = { cl[i], cam.pos.x + at[i][0] * R, cam.pos.y + at[i][1] * R, cam.pos.z + at[i][2] * R }; v[i] = q; }
+    tex_bind(0, 1);
+    sceGuDrawArray(GU_POINTS, GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, N, 0, v);
+    FV *o = sceGuGetMemory(4 * sizeof(FV));
+    V3 p = vadd(cam.pos, vmul(vnorm(look.sunDir), R));
+    tex_bind(&fxPic, 1); blend(1);
+    sprite(o, FX_SMOKE, p, R * 0.11, 0x30f0d8c0);
+    sprite(o + 2, FX_DOT, p, R * 0.034, 0xfff4f0e8);
+    sceGuDrawArray(GU_SPRITES, FV_TYPE, 4, 0, o);
+    blend(0);
+    stat.draws += 2;
+}
+static void draw_snow(void) { // flakes in a box that travels with the camera
+    if (!look.snow) return;
+    enum { N = 90 };
+    static const float B[3] = { 26, 15, 26 };
+    bool fv = far_view();
+    V3 c = fv ? vsub(cam.pos, vmul(cam.back, 12)) : vsub(cam.pos, vmul(cam.back, 16));
+    float cc[3] = { c.x, c.y, c.z }, t = gtime;
+    FV *v = sceGuGetMemory(N * 2 * sizeof(FV)), *o = v;
+    u32 r = 77;
+    for (int i = 0; i < N; i++) {
+        float q[3], k = R01;
+        for (int a = 0; a < 3; a++) {
+            float s = R01 * B[a] + (a == 1 ? -t * (1.7f + k) : t * (a ? 0.8f : 2.2f) + 0.5f * sin(t * 1.3f + k * 20)), d = (s - cc[a]) / B[a];
+            q[a] = cc[a] + (d - floor(d) - 0.5f) * B[a];
+        }
+        sprite(o, FX_DOT, v3(q[0], q[1], q[2]), 0.03f + 0.025f * k, 0xc0fff8f4);
+        o += 2;
+    }
+    M4 id = m4_id();
+    set_model(&id); tex_bind(&fxPic, 1); set_cull(false); blend(1);
+    sceGuDrawArray(GU_SPRITES, FV_TYPE, N * 2, 0, v);
+    blend(0);
+    stat.tris += N * 2; stat.draws++;
+}
 static void draw_sky(void) {
     if (!far_view()) return;
     enum { N = 24 };
@@ -563,6 +771,7 @@ static void draw_sky(void) {
         sceGuDrawArray(GU_TRIANGLE_STRIP, GU_TEXTURE_32BITF | GU_COLOR_8888 | GU_VERTEX_32BITF | GU_TRANSFORM_3D, (N + 1) * 2, 0, v + r * (N + 1) * 2);
     }
     sceGuTexWrap(GU_REPEAT, GU_REPEAT);
+    if (look.stars) draw_stars();
     sceGuDepthMask(GU_FALSE); sceGuEnable(GU_FOG);
     stat.tris += 240; stat.draws += 5;
 }
@@ -731,8 +940,9 @@ static void draw_world(double dt) {
     double d = dt > 0 ? dt : 1e-4;
     gtime += dt;
     for (int i = 0; i < nView; i++) { if (views[i].o->isVan) pose_van(views[i].o, views[i].m, d); else pose_car(views[i].o, views[i].m, d); }
+    pose_ghost(d);
     if (dt > 0 || cs.cut) update_camera(dt > 0 ? dt : 0.016);
-    if (opt.weapons) update_wrecks(dt * PACE);
+    if (can_wreck()) update_wrecks(dt * PACE);
     fx_update(dt);
     Car *f = demo_focus();
     bool under = f && nBridge && gameState == S_RACING && camMode == 0 && under_bridge(f);
@@ -741,8 +951,6 @@ static void draw_world(double dt) {
     sceGuEnable(GU_FOG);
     sceGuFog(0.2 / light.fogD, 1.5 / light.fogD, bgr(light.fog) & 0xffffff);
     // what is in front first: whatever it hides then costs next to nothing
-    draw_cars();
-    draw_weapons();
     PART(0);
     draw_props(0);
     if (fade >= 0.98) draw_props(1);
@@ -757,12 +965,19 @@ static void draw_world(double dt) {
     skid_draw();
     draw_beams();
     sceGuDepthMask(GU_FALSE);
+    draw_crew();
+    draw_cars(); // after the shadows, which would otherwise fall over the wheels
+    draw_weapons();
+    draw_city();
     draw_sky();
     PART(4);
     draw_trees();
     PART(5);
+    draw_ghost();
     if (fade < 0.98) draw_props(1);
     sceGuDepthMask(GU_TRUE);
+    draw_air(dt);
+    draw_snow();
     fx_draw();
     sceGuDepthMask(GU_FALSE);
     if (flash.i > 0.05) {
@@ -811,7 +1026,7 @@ static void draw_showroom(double dt) {
     sceGuDrawArray(GU_TRIANGLES, FV_TYPE, 6, 0, s);
     blend(0); sceGuDepthMask(GU_FALSE);
     lights_on(v3(0.95, 0.97, 1), v3(1, 0.97, 0.9), vnorm(v3(3.5, 7, 4.5)));
-    draw_model(m, 0, false);
+    draw_model(m, 0, false, true);
     lights_off();
     set_cull(true);
     cam = keep;

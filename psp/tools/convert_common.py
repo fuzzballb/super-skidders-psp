@@ -14,6 +14,7 @@ class Tx: # pictures of one file
             im = tex_img(p, m); w, h = (256, 256) if big else (128, 64) if im.shape[1] > im.shape[0] * 1.8 else (64, 64)
             s.d[m] = len(s.t); s.t.append((w, h, clut8(bleed(shrink(im, w, h, True)) if im[..., 3].min() < 128 else shrink(im, w, h, True))))
         return s.d[m]
+# 512 x 256 is the tyre's picture: only the showroom's wheels get that
 def mean_col(m): im = tex_img(p, m)[::8, ::8]; a = im[..., 3:] / 255.; return (lin(im[..., :3] / 255) * a).sum((0, 1)) / max(a.sum(), 1e-3)
 def add_parts(P_, tx, parts, kind, tris, sc, mid=(0, 0, 0), hi=True, dark=0):
     # parts: (mesh, material). Same picture goes in one group; triangles are shared out by size of the parts' surface
@@ -21,7 +22,7 @@ def add_parts(P_, tx, parts, kind, tris, sc, mid=(0, 0, 0), hi=True, dark=0):
     for m, mt in parts:
         im = p.texs[mt.map] if mt.map >= 0 else None
         k = -1
-        if im is not None and mt.map != 22 and tx is not None: k = tx.get(mt.map, im.w * im.h > 1.2e6 and im.h > 900 or im.w == im.h == 512)
+        if im is not None and (im.w, im.h) != (512, 256) and tx is not None: k = tx.get(mt.map, im.w * im.h > 1.2e6 and im.h > 900 or im.w == im.h == 512)
         elif im is not None: m = Mesh(m.pos, m.nrm, m.col * mean_col(mt.map), m.uv, m.ix)
         col = g22(m.col + (mt.emissive * .5 if kind in (K_TAIL, K_HEAD) else 0)) + dark
         by.setdefault((k, mt.transparent), []).append((Mesh(m.pos, m.nrm, col, m.uv * (k >= 0), m.ix), mt))
@@ -33,6 +34,13 @@ def add_parts(P_, tx, parts, kind, tris, sc, mid=(0, 0, 0), hi=True, dark=0):
         if m.tris: res.setdefault(k, []).extend([m, m.flipped()] if mt.side == 2 else [m]) # both sides, each with its own light
     for (k, tr), l in sorted(res.items(), key=lambda x: x[0][1]):
         P_.group(join(l), mid, k, kind, None, lit=True, sc=sc, nocull=1 if tr else 0)
+def show_wheel(P_, tx, parts): # for the showroom, where wheels are seen from close by: all of the rim, a round tyre with its own picture
+    for m, mt in parts:
+        k = -1
+        if mt.map >= 0:
+            k = tx.get(mt.map, True); m = m.simplify(m.tris // 2, wn=.4, wuv=.5); lo = np.floor(m.uv.min(0) + 1e-3); m = Mesh(m.pos, m.nrm, g22(m.col), m.uv - lo, m.ix)
+        else: m = Mesh(m.pos, m.nrm, g22(m.col) * .62, m.uv * 0, m.ix) # bright metal would only turn white
+        P_.group(m, (0, 0, 0), k, K_SPIN, None, lit=True, sc=1., uvs=float(max(1, np.ceil(m.uv.max() - 1e-3))))
 def car(name, van):
     T = p.tree(name); W = world(T); tags = {d.tag: i for i, d in enumerate(T) if d.tag and d.tag not in ('tail', 'head')}
     info = p.arr(name + '.info'); fo = File(); tx = Tx(); P_ = Pool()
@@ -80,15 +88,39 @@ def car(name, van):
     for q in range(int(info[8])):
         n = f'{name}.piece{q}'; a = len(P_.g)
         T2 = p.tree(n); W2 = world(T2); add_parts(P_, tx, [(geo_mesh(p, d.geo, d.mat).at(W2[i]), p.mats[d.mat]) for i, d in enumerate(T2) if d.geo >= 0], K_PIECE, 44, 4.); pieces.append((a, len(P_.g) - a))
+    show = []; seen = {}
+    for i in range(4 if name[:3] == 'car' and not van else 0):
+        if K_SPIN + i not in groups: show += [0, 0]; continue
+        key = tuple(sorted((m.tris, float(np.abs(m.pos).sum().round(3)), float(m.pos[:, 2].sum().round(2))) for m, _ in groups[K_SPIN + i]))
+        if key not in seen: a = len(P_.g); show_wheel(P_, tx, groups[K_SPIN + i]); seen[key] = [a, len(P_.g) - a]
+        show += seen[key]
     sp = []
     for i in range(4):
         if f'hub{i}' in tags: h = tags[f'hub{i}']; sp += [*T[h].pos, *rel(tags[f'spin{i}'], h).T.reshape(-1)]
         else: sp += [0] * 19
     M = T[tags['tilt']].local[0, 0]
     fo.add('info', f4([info[0], *info[1:8], info[8], info[10], M, sc, *lo, *hi]), f4(sp), f4(info[11:11 + int(info[8]) * 4]))
-    fo.add('range', np.array([x for l in (0, 1) for x in (*rng[l], *[v for q in wh[l] for v in q])] + list(hulk) + [v for q in pieces for v in q], '<u2'))
+    fo.add('range', np.array([x for l in (0, 1) for x in (*rng[l], *[v for q in wh[l] for v in q])] + list(hulk) + [v for q in pieces for v in q], '<u2')); fo.add('show', np.array(show + [0] * (8 - len(show)), '<u2'))
     P_.add(fo, 'm'); fo.add('tx', *tex_table(tx.t)); fo.add('x', *tex_data(tx.t))
     n = fo.save(f'{out}/{name}.bin'); print(f'{name}: {hiT}/{loT} tris, {len(P_.g)} groups, {len(tx.t)} pictures, {n >> 10} KB', flush=True)
+def shapes(m):
+    # the loose shapes a part was put together from, with their corners joined
+    k = np.round(np.concatenate([m.pos, m.nrm * .1, m.col], 1) * 2000).astype('i8'); _, f, inv = np.unique(k, axis=0, return_index=True, return_inverse=True); t = inv.reshape(-1)[m.ix].reshape(-1, 3)
+    _, at = np.unique(k[f][:, [0, 1, 2, 6, 7, 8]], axis=0, return_inverse=True); at = at.reshape(-1); own = np.arange(at.max() + 1) # joined where place and colour are the same
+    while True:
+        low = own[at[t]].min(1); new = own.copy(); np.minimum.at(new, at[t].reshape(-1), np.repeat(low, 3))
+        if (new == own).all(): break
+        own = new
+    o = own[at[t[:, 0]]]; return [Mesh(m.pos[f], m.nrm[f], m.col[f], m.uv[f] * 0, t[o == g]).pack() for g in np.unique(o)]
+def boxed(m):
+    c = m.pos.mean(0); u = np.linalg.svd(m.pos - c, full_matrices=False)[2]; u = u if np.linalg.det(u) > 0 else u * [[1], [1], [-1]]; q = (m.pos - c) @ u.T; lo, hi = q.min(0) * .9, q.max(0) * .9
+    P, N, I = [], [], []
+    for a in range(3):
+        for s in (0, 1):
+            b, d = (a + 1) % 3, (a + 2) % 3; k = len(P)
+            for x, y in ((0, 0), (1, 0), (1, 1), (0, 1)): v = np.zeros(3); v[a] = (lo, hi)[s][a]; v[b] = (lo, hi)[x][b]; v[d] = (lo, hi)[y][d]; P.append(v @ u + c); N.append(u[a] * (2 * s - 1))
+            I += [k, k + 1, k + 2, k, k + 2, k + 3] if s else [k, k + 2, k + 1, k, k + 3, k + 2]
+    cl = m.col[np.argmin(np.abs(m.col - np.median(m.col, 0)).sum(1))]; return Mesh(np.array(P), np.array(N), np.tile(cl, (24, 1)), np.zeros((24, 2)), np.array(I))
 def names(): r = Rd(p.ents['text', 'cars'].b); return r
 def cars_table():
     r = names(); c = []; d = []
@@ -97,7 +129,7 @@ def cars_table():
     return c, d
 def ui():
     c, d = cars_table(); L = []
-    for i in range(6): r = Rd(p.ents['text', f'L{i}.text'].b); l = p.arr(f'L{i}.look'); L.append((r.s(), r.s(), l[28], int(l[29])))
+    for i in range(12): r = Rd(p.ents['text', f'L{i}.text'].b); l = p.arr(f'L{i}.look'); L.append((r.s(), r.s(), l[28], int(l[29])))
     q = lambda s: '"' + s.replace('"', '\\"') + '"'; h = lambda s: '0x' + s[1:]
     A = np.zeros((512, 512), 'u1'); A[0:4, 0:4] = 255; shelf = [6, 0, 6]
     def place(im):
@@ -139,9 +171,9 @@ def ui():
             return d < 1.15
         img(f'icon{i}', 18, fn)
     img('disc', 16, lambda x, y: np.hypot(x - 8, y - 8) < 7.6); maps = []
-    for lv in range(6):
+    for lv in range(12):
         P0 = p.arr(f'L{lv}.path').reshape(-1, 2); a, b = P0.min(0), P0.max(0)
-        for S_, wd, mg in ((56, 3.4, 5), (68, 3.4, 8)):
+        for S_, wd, mg in ((40, 2.6, 4), (68, 3.4, 8)):
             k = (S_ - mg) / (b - a).max(); o = S_ / 2 - (a + b) / 2 * k; Q = P0[::4] * k + o
             def fn(x, y): return np.minimum.reduce([seg(x, y, *Q[i], *Q[(i + 1) % len(Q)]) for i in range(len(Q))]) < wd / 2
             img(f'map{lv}', S_, fn)
@@ -166,6 +198,19 @@ def ui():
             if l: add_parts(P_, None, l, kind, tr, 2.)
         r += [a, len(P_.g) - a]
     fo = File(); fo.add('range', np.array(r, '<u2')); P_.add(fo, 'm'); fo.save(f'{out}/weapons.bin'); print('weapons', P_.tris, 'tris')
+    # the pit crew: thirteen poses, each near and far. White cloth gets the team's colour in the game
+    P_ = Pool()
+    for i in range(13):
+        T = p.tree(f'crew{i}'); W = world(T); l = [geo_mesh(p, d.geo, d.mat).at(W[j]) for j, d in enumerate(T) if d.geo >= 0]
+        for near in (1, 0):
+            # near by every shape is simplified by itself; from far away every part is a box round its points, along its own length
+            if near:
+                sh = [q for m in l for q in shapes(m)]; size = [np.sqrt(np.linalg.norm(np.cross(f[:, 1] - f[:, 0], f[:, 2] - f[:, 0]), axis=1).sum()) for f in (m.pos[m.ix.reshape(-1, 3)] for m in sh)]
+                q = join([m.simplify(max(10, round(400 * s / sum(size)))) for m, s in zip(sh, size)])
+            else: q = join([boxed(m) for m in l])
+            c = g22(q.col); c[q.col.min(1) > .95] = 1
+            P_.group(q, [0, 0, 0], -1, 0, c, lit=True, sc=4.)
+    fo = File(); P_.add(fo, 'm'); fo.save(f'{out}/crew.bin'); print('crew', P_.tris, 'tris', len(P_.g), 'groups')
 if what == 'ui': ui()
 else:
     c, d = cars_table(); al = [n + v for n in [f'car{i}' for i in range(len(c))] + [f'ai{i}' for i in range(len(d))] for v in ('', '.van')]

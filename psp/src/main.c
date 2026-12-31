@@ -4,8 +4,11 @@
 #define nice nice_ // a system function has this name
 #include "gfx.c"
 #include "track.c"
+#define EXTRAS 1
 #include "gen_sim.c"
 #include "tables.h"
+#include "extras.c"
+#include "pit.c"
 #include "view.c"
 #include "audio.c"
 #include "ui.c"
@@ -30,29 +33,35 @@ static void die(const char *fmt, ...) {
 static void rumble(double a, double b, double c) { (void)a; (void)b; (void)c; }
 
 // ── settings
+static bool testSave;
 static void prefs_save(void) {
-    if (testing) return;
-    FILE *q = fopen("settings.txt", "w");
-    if (!q) return;
-    fprintf(q, "sound %d\nweapons %d\ncaravans %d\ndifficulty %d\ncamera %d\ncar %d\n", sound_on, opt.weapons, opt.caravans, opt.diff, camMode, ui.car);
-    for (int i = 0; i < NLEVEL; i++) if (isfinite(opt.records[i])) fprintf(q, "record%d %d\n", i + 1, (int)opt.records[i]);
-    fclose(q);
+    if (testing && !testSave) return;
+    char b[1400], *q = b;
+    q += sprintf(q, "sound %d\nweapons %d\ncaravans %d\npits %d\nrivals %d\ncamera %d\ncar %d\n", sound_on, opt.weapons, opt.caravans, opt.pits, opt.diff, camMode, ui.car);
+    for (int i = 0; i < NLEVEL; i++) {
+        if (isfinite(opt.records[i])) q += sprintf(q, "record%d %d\n", i + 1, (int)opt.records[i]);
+        if (places[i]) q += sprintf(q, "place%d %d\n", i + 1, places[i]);
+    }
+    save_file("settings.txt", b, q - b);
 }
 static void prefs_load(void) {
     char k[40];
     int n;
-    opt.diff = 1;
+    opt.diff = 2; opt.pits = true;
     for (int i = 0; i < NLEVEL; i++) opt.records[i] = INFINITY;
-    FILE *q = testing ? 0 : fopen("settings.txt", "r");
+    FILE *q = testing && !testSave ? 0 : fopen("settings.txt", "r");
     if (!q) return;
     while (fscanf(q, "%39s %d", k, &n) == 2) {
         if (!strcmp(k, "sound")) sound_on = n != 0;
         else if (!strcmp(k, "weapons")) opt.weapons = n != 0;
         else if (!strcmp(k, "caravans")) opt.caravans = n != 0;
-        else if (!strcmp(k, "difficulty")) opt.diff = (int)clampd(n, 0, 2);
+        else if (!strcmp(k, "pits")) opt.pits = n != 0;
+        else if (!strcmp(k, "difficulty")) opt.diff = (int)clampd(n, 0, 2) + 1; // from before there was a Very easy
+        else if (!strcmp(k, "rivals")) opt.diff = (int)clampd(n, 0, COUNT(DIFF) - 1);
+        else if (!strncmp(k, "place", 5) && atoi(k + 5) >= 1 && atoi(k + 5) <= NLEVEL) places[atoi(k + 5) - 1] = (int)clampd(n, 0, 4);
         else if (!strcmp(k, "camera")) camMode = (int)clampd(n, 0, 2);
         else if (!strcmp(k, "car")) ui.car = (int)clampd(n, 0, nCarType - 1);
-        else if (!strncmp(k, "record", 6) && k[6] >= '1' && k[6] <= '0' + NLEVEL && n > 0) opt.records[k[6] - '1'] = n;
+        else if (!strncmp(k, "record", 6) && atoi(k + 6) >= 1 && atoi(k + 6) <= NLEVEL && n > 0) opt.records[atoi(k + 6) - 1] = n;
     }
     fclose(q);
 }
@@ -107,7 +116,7 @@ static void load_now(void) {
     }
     loading.label = "Rolling out the grid"; loading.f = 0.8; load_tick(0);
     if (!load.demo) { nView = 0; clock_base = real_us(); toastS.until = 0; fade = 1; }
-    if (load.demo) show_demo(); else { init_car(); init_ai(false); view_race_cars(); reset_race(); view_cut(); }
+    if (load.demo) show_demo(); else { init_car(); init_ai(false); view_race_cars(); crew_dress(); reset_race(); view_cut(); }
     loading.f = 1;
     gameState = load.demo ? S_TITLE : S_RACING;
     if (!load.demo) countdown.start = now_ms();
@@ -117,17 +126,20 @@ static void load_now(void) {
 
 // ── buttons
 static void cycle_camera(void) { char b[40]; if (gameState != S_RACING) return; camMode = (camMode + 1) % 3; prefs_save(); view_cut(); sprintf(b, "Camera: %s", CAMS[camMode]); toast(b, 1500); }
+static int diffStep = 1; static bool diffPick; // changed with left and right
 static void menu_pick(void) {
     snd_select();
     switch (ui.idx) {
     case 0: raceMode = M_QUICK; gameState = S_CARSEL; break;
-    case 1: raceMode = M_CHAMP; gameState = S_CARSEL; break;
-    case 2: raceMode = M_RANDOM; gameState = S_CARSEL; break;
-    case 3: opt.diff = (opt.diff + 1) % 3; prefs_save(); break;
-    case 4: opt.weapons = !opt.weapons; prefs_save(); break;
-    case 5: opt.caravans = !opt.caravans; prefs_save(); for (int i = 0; i < nAi; i++) hitch_up(&ai[i], &vans[i + 1]); view_race_cars(); break;
-    case 6: gameState = S_HOWTO; break;
-    case 7: toggle_sound(); break;
+    case 1: if (diffPick) { ui.cup ^= 1; break; } raceMode = M_CHAMP; gameState = S_CARSEL; break;
+    case 2: raceMode = M_TRIAL; gameState = S_CARSEL; break;
+    case 3: raceMode = M_RANDOM; gameState = S_CARSEL; break;
+    case 4: opt.diff = (opt.diff + diffStep + COUNT(DIFF)) % COUNT(DIFF); prefs_save(); break;
+    case 5: opt.weapons = !opt.weapons; prefs_save(); break;
+    case 6: opt.caravans = !opt.caravans; prefs_save(); for (int i = 0; i < nAi; i++) hitch_up(&ai[i], &vans[i + 1]); view_race_cars(); break;
+    case 7: opt.pits = !opt.pits; prefs_save(); if (opt.pits) reset_crew(); crew_dress(); break;
+    case 8: gameState = S_HOWTO; break;
+    case 9: toggle_sound(); break;
     }
     if (gameState == S_CARSEL) snd_silence();
 }
@@ -138,22 +150,22 @@ static void ui_key(int k) {
     case S_MENU: {
         const char *t[12], *v[12];
         int n = menu_items(t, v);
-        if (up || down) { ui.idx = (ui.idx + (up ? n - 1 : 1)) % n; snd_move(); } else if (ok || ((left || right) && v[ui.idx])) menu_pick(); else if (esc) { snd_move(); gameState = S_TITLE; }
+        if (up || down) { ui.idx = (ui.idx + (up ? n - 1 : 1)) % n; snd_move(); } else if (ok || ((left || right) && v[ui.idx])) { diffStep = left ? -1 : 1; diffPick = !ok; menu_pick(); } else if (esc) { snd_move(); gameState = S_TITLE; }
         break;
     }
     case S_CARSEL:
         if (left || right) { ui.car = (ui.car + (left ? nCarType - 1 : 1)) % nCarType; snd_move(); }
-        else if (ok) { snd_select(); prefs_save(); if (raceMode == M_CHAMP) { memset(&champ, 0, sizeof champ); start_level(0, M_CHAMP); } else if (raceMode == M_RANDOM) start_level((int)(rnd01() * NLEVEL), M_QUICK); else gameState = S_TRACKSEL; }
+        else if (ok) { snd_select(); prefs_save(); if (raceMode == M_CHAMP) { memset(&champ, 0, sizeof champ); start_level(ui.cup * CUP, M_CHAMP); } else if (raceMode == M_RANDOM) start_level((int)(rnd01() * NLEVEL), M_QUICK); else gameState = S_TRACKSEL; }
         else if (esc) { snd_move(); gameState = S_MENU; }
         break;
     case S_TRACKSEL:
         if (left || right) { ui.track = (ui.track + (left ? NLEVEL - 1 : 1)) % NLEVEL; snd_move(); }
-        else if (up || down) { ui.track = (ui.track + 3) % NLEVEL; snd_move(); }
-        else if (ok) { snd_select(); start_level(ui.track, M_QUICK); }
+        else if (up || down) { ui.track = (ui.track + (up ? NLEVEL - 4 : 4)) % NLEVEL; snd_move(); }
+        else if (ok) { snd_select(); start_level(ui.track, trial() ? M_TRIAL : M_QUICK); }
         else if (esc) { snd_move(); gameState = S_CARSEL; }
         break;
     case S_HOWTO: if (ok || esc) { snd_move(); gameState = S_MENU; } break;
-    case S_STANDINGS: if (ok) { snd_select(); if (++champ.raceIdx >= NLEVEL) { champ.raceIdx = NLEVEL - 1; show_demo(); gameState = S_CHAMPION; } else start_level(champ.raceIdx, M_CHAMP); } break;
+    case S_STANDINGS: if (ok) { snd_select(); if (++champ.raceIdx >= CUP) { champ.raceIdx = CUP - 1; show_demo(); gameState = S_CHAMPION; } else start_level(ui.cup * CUP + champ.raceIdx, M_CHAMP); } break;
     case S_CHAMPION: if (ok || esc) enter_title(); break;
     case S_PAUSED:
         if (esc || k == K_PAUSE) { resume_pause(); snd_move(); }
@@ -233,7 +245,7 @@ static void step_game(double dt) {
     music_tick();
     if (gameState == S_LOADING) load_now();
     else if (gameState == S_CARSEL) snd_showroom(dt);
-    else if (gameState != S_PAUSED) { simulate(dt); snd_update(dt); }
+    else if (gameState != S_PAUSED) { simulate(dt); update_trial(); snd_update(dt); }
     usSim = real_us() - t;
 }
 static void play(int frames) { // the game itself: forever, or a number of pictures for tests
@@ -253,7 +265,7 @@ static void play(int frames) { // the game itself: forever, or a number of pictu
 }
 #include "test.c"
 
-static int on_exit_(int a, int b, void *c) { (void)a; (void)b; (void)c; sceKernelExitGame(); return 0; }
+static int on_exit_(int a, int b, void *c) { (void)a; (void)b; (void)c; save_wait(); sceKernelExitGame(); return 0; }
 static int on_power(int a, int info, void *c) { (void)a; (void)c; if (info & PSP_POWER_CB_RESUME_COMPLETE) wake = true; return 0; }
 static int callbacks(SceSize a, void *b) {
     (void)a; (void)b;
@@ -276,7 +288,7 @@ int main(int argc, char **argv) {
     sceCtrlSetSamplingCycle(0); sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
     nCarType = NCAR; memcpy(carTypes, CAR_TABLE, sizeof CAR_TABLE);
     nDriver = NDRIVER; memcpy(drivers, DRIVER_TABLE, sizeof DRIVER_TABLE);
-    prefs_load();
+    prefs_load(); ghosts_load();
     gfx_init(); fx_picture();
     static File uiF;
     file_load(&uiF, "data/ui.bin", 0, 0);
@@ -287,6 +299,7 @@ int main(int argc, char **argv) {
     file_free(&uiF);
     vram_keep = vram_at;
     file_load(&weaponF, "data/weapons.bin", 0, 0); weaponM = mesh_get(&weaponF, "m"); weaponR = file_get(&weaponF, "range", 0);
+    crew_load();
     snd_init();
     sceKernelDcacheWritebackAll();
     if (tf) { run_test(tf); sceKernelExitGame(); return 0; }

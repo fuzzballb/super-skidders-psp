@@ -106,24 +106,24 @@ static void list(int x, int y, int h, const char *const *t, const char *const *v
 static u32 color_of(const char *n) { if (!strcmp(n, "Player")) return carTypes[ui.car].color; for (int i = 0; i < nDriver; i++) if (!strcmp(drivers[i].name, n)) return drivers[i].color; return 0xcccccc; }
 
 static int menu_items(const char **t, const char **v) {
-    static const char *A[] = { "Quick race", "Championship", "Random track", "Difficulty", "Weapons", "Caravans", "How to play", "Sound" };
+    static const char *A[] = { "Quick race", "Championship", "Time trial", "Random track", "Difficulty", "Weapons", "Caravans", "Pit stops", "How to play", "Sound" };
     for (int i = 0; i < COUNT(A); i++) { t[i] = A[i]; v[i] = 0; }
-    v[3] = DIFF[opt.diff].name; v[4] = opt.weapons ? "On" : "Off"; v[5] = opt.caravans ? "On" : "Off"; v[7] = sound_on ? "On" : "Off";
+    v[4] = DIFF[opt.diff].name; v[5] = opt.weapons ? "On" : "Off"; v[6] = opt.caravans ? "On" : "Off"; v[7] = opt.pits ? "On" : "Off"; v[1] = ui.cup ? "New tracks" : "Classic tracks"; v[9] = sound_on ? "On" : "Off";
     return COUNT(A);
 }
 static struct { const char *label; double f; } loading = { "Starting", 0 };
 typedef struct { const char *name; u32 color; bool me; char col[2][20]; } Row;
 static int table(int x, int y, int w, const Row *r, int n, int cols, const int *right) {
-    enum { H = 23 };
+    int H = n > 5 ? 18 : 23, up = n > 5 ? 3 : 0; // with everybody in it the table has to leave room for the button
     for (int i = 0; i < n; i++, y += H) {
         char b[8];
         rect(x, y, w, 1, rgba(PAINT, 0.16));
         if (r[i].me) rect(x, y, w, H, rgba(PAINT, 0.12));
         sprintf(b, "%d", i + 1);
-        text(I18, x + 9, y + 18, b, rgba(PAINT, 1));
-        skewed(x + 33, y + 5, 4, 13, 3, rgba(r[i].color, 1));
-        text(T14, x + 46, y + 16, name_of(r[i].name), rgba(PAINT, 1));
-        for (int c = 0; c < cols; c++) text(T14, x + right[c] - textw(T14, r[i].col[c]), y + 16, r[i].col[c], rgba(PAINT, 1));
+        text(I18, x + 9, y + 18 - up, b, rgba(PAINT, 1));
+        skewed(x + 33, y + 5 - up, 4, 13, 3, rgba(r[i].color, 1));
+        text(T14, x + 46, y + 16 - up, name_of(r[i].name), rgba(PAINT, 1));
+        for (int c = 0; c < cols; c++) text(T14, x + right[c] - textw(T14, r[i].col[c]), y + 16 - up, r[i].col[c], rgba(PAINT, 1));
     }
     return n * H;
 }
@@ -159,7 +159,7 @@ static void draw_menus(void) {
         int n = menu_items(t, v);
         wall();
         text(I26, L, 36, "Super Skidders", rgba(PAINT, 1));
-        list(L, 48, 24, t, v, n, ui.idx);
+        list(L, 46, 20, t, v, n, ui.idx);
         static const char *K[] = { "x", "Choose", "o", "Back" };
         hint(L, 261, 2, K);
         break;
@@ -194,42 +194,44 @@ static void draw_menus(void) {
         break;
     }
     case S_TRACKSEL: {
-        enum { CW = 142, CH = 98 };
+        enum { CW = 108, CH = 66 };
         rect(0, 0, SW, SH, rgba(0x090a0c, 0.8));
-        text(I26, 19, 30, "Choose a track", rgba(PAINT, 1));
+        text(I26, 19, 30, trial() ? "Time trial" : "Choose a track", rgba(PAINT, 1));
         for (int i = 0; i < NLEVEL; i++) {
-            int x = 19 + i % 3 * (CW + 8), t = 40 + i / 3 * (CH + 6);
+            int x = 18 + i % 4 * (CW + 4), t = 39 + i / 4 * (CH + 4);
             bool sel = i == ui.track;
             u32 c = sel ? rgba(PAINT, 1) : DIM;
             char b[40];
             rect(x, t, CW, CH, rgba(PAINT, sel ? 0.13 : 0.04));
-            rect(x, t + CH - 3, CW, 3, sel ? rgba(RED, 1) : rgba(PAINT, 0.18));
-            picture(PIC_MAP + i * 2, x + 4, t + 3, sel ? rgba(0xffffff, 1) : rgba(0xffffff, 0.6));
-            sprintf(b, "%d laps", LEVEL_TABLE[i].laps); text(T11, x + 68, t + 18, b, c);
-            sprintf(b, "%.2f km", LEVEL_TABLE[i].len * 1.5 / 1000); text(T11, x + 68, t + 32, b, c);
-            if (isfinite(opt.records[i])) { text(T11, x + 68, t + 46, "Record", DIM); text(T11, x + 68, t + 58, time_str(opt.records[i]), rgba(AMBER, sel ? 1 : 0.8)); }
-            text(I18, x + 8, t + 80, nice(LEVEL_TABLE[i].name), c);
+            rect(x, t + CH - 2, CW, 2, sel ? rgba(RED, 1) : rgba(PAINT, 0.18));
+            picture(PIC_MAP + i * 2, x + 4, t + 4, sel ? rgba(0xffffff, 1) : rgba(0xffffff, 0.6));
+            if (!trial()) { sprintf(b, "%d laps", LEVEL_TABLE[i].laps); text(T11, x + 51, t + 13, b, c); }
+            sprintf(b, "%.2f km", LEVEL_TABLE[i].len * 1.5 / 1000); text(T11, x + 51, t + 25, b, c);
+            if (trial()) { if (ghostTimes[i]) { text(T11, x + 51, t + 13, "Ghost", DIM); text(T11, x + 51, t + 41, lap_str(ghostTimes[i]), rgba(AMBER, sel ? 1 : 0.8)); } }
+            else if (places[i]) { u32 q = places[i] == 1 ? rgba(AMBER, sel ? 1 : 0.8) : c; sprintf(b, "%d%s", places[i], suffix(places[i])); text(I13, x + CW - 5 - textw(I13, b), t + 13, b, q); }
+            if (!trial() && isfinite(opt.records[i])) { text(T11, x + 51, t + 41, time_str(opt.records[i]), rgba(AMBER, sel ? 1 : 0.8)); }
+            text(I13, x + 5, t + 58, nice(LEVEL_TABLE[i].name), c);
         }
         centred(T11, 253, LEVEL_TABLE[ui.track].desc, DIM);
-        static const char *K[] = { "x", "Race", "o", "Back" };
+        const char *K[] = { "x", trial() ? "Drive" : "Race", "o", "Back" };
         hint(19, 266, 2, K);
         break;
     }
     case S_HOWTO: {
         static const char *K[][2] = { { "\5\6", "Steer, with the stick or the arrows" }, { "x", "Accelerate" }, { "s", "Brake and reverse" }, { "R", "Handbrake, for the big slides" }, { "t", "Change camera" }, { "o", "Fire, with weapons switched on" }, { "L", "Choose the next weapon" }, { "START", "Pause" } };
-        static const char *T[] = { "Grass is slow and barriers cost you time. Hit ramps", "and crests flat out to fly. Weapons restock a little", "every lap; a wreck costs you a few seconds." };
+        static const char *T[] = { "Grass is slow, barriers cost you time. Hit ramps and crests flat out to fly.", "Drive close behind another car for a tow, then pull out and pass.", "Weapons restock a little every lap; a wreck costs you a few seconds.", "Pit stops: roll into your box, under the arrow, and let go of the pedals." };
         rect(0, 0, SW, SH, rgba(0x090a0c, 0.72));
         text(I26, L, 36, "How to play", rgba(PAINT, 1));
         y = 62;
         for (int i = 0; i < COUNT(K); i++, y += 18) { key(L, y, K[i][0]); text(T14, L + 58, y + 1, K[i][1], rgba(PAINT, 1)); }
-        y += 6;
-        for (int i = 0; i < 3; i++, y += 14) text(T11, L, y, T[i], DIM);
+        y += 2;
+        for (int i = 0; i < COUNT(T); i++, y += 13) text(T11, L, y, T[i], DIM);
         static const char *H[] = { "o", "Back" };
         hint(L, 263, 1, H);
         break;
     }
     case S_PAUSED: {
-        static const char *T[] = { "Resume", "Restart race", "Quit to menu" };
+        const char *T[] = { "Resume", trial() ? "Start again" : "Restart race", "Quit to menu" };
         rect(0, 0, SW, SH, rgba(0x090a0c, 0.62));
         text(I26, L, 100, "Paused", rgba(PAINT, 1));
         list(L, 116, 28, T, 0, 3, ui.pause);
@@ -253,12 +255,12 @@ static void draw_menus(void) {
             if (mine == 0) { text(I46, L, 62, "CHAMPION", rgba(PAINT, 1)); strcpy(b, "Six tracks, and nobody could catch you."); }
             else { sprintf(b, "%s takes the title", name_of(r[0].name)); text(I26, L, 58, b, rgba(PAINT, 1)); sprintf(b, "You finished %d%s. There's always next season.", mine + 1, suffix(mine + 1)); }
             kerb(L, 72, 250, 6, 1);
-        } else { text(I26, L, 58, "Standings", rgba(PAINT, 1)); sprintf(b, "After race %d of %d", champ.raceIdx + 1, NLEVEL); }
+        } else { text(I26, L, 58, "Standings", rgba(PAINT, 1)); sprintf(b, "After race %d of %d", champ.raceIdx + 1, CUP); }
         text(T14, L, last ? 97 : 80, b, DIM);
         y = last ? 108 : 94;
         y += table(L, y, tw, r, n, last ? 1 : 2, right);
-        if (last) strcpy(b, "Back to title"); else if (champ.raceIdx + 1 >= NLEVEL) strcpy(b, "Final result"); else sprintf(b, "Next: %s", nice(LEVEL_TABLE[champ.raceIdx + 1].name));
-        button(L, y + 14, "x", b);
+        if (last) strcpy(b, "Back to title"); else if (champ.raceIdx + 1 >= CUP) strcpy(b, "Final result"); else sprintf(b, "Next: %s", nice(LEVEL_TABLE[ui.cup * CUP + champ.raceIdx + 1].name));
+        button(L, y + (last ? 8 : 14), "x", b);
         break;
     }
     case S_RACING: {
@@ -302,8 +304,15 @@ static void draw_hud(double dt) {
         bool done = has_finished(&car);
         double now = now_ms();
         u32 c = race.playerPos == 1 ? rgba(AMBER, 1) : rgba(PAINT, 1), white = rgba(PAINT, 1);
+        bool solo = trial();
+        double w = 0;
+        if (solo) {
+            sprintf(b, "%d", race.lap + 1);
+            w = shade(T14, 12, 22, "Lap ", white); shade(I18, 12 + w, 23, b, white);
+            if (trialS.on && trialS.hasGap && race.started) { bool ahead = trialS.gap < 0; sprintf(b, "%c%.2f", ahead ? '-' : '+', fabs(trialS.gap)); shade(I26, 12, 50, b, ahead ? rgba(0x8dff9e, 1) : rgba(WARN, 1)); }
+        } else {
         sprintf(b, "%d", race.playerPos);
-        double w = shade(I46, 10, 42, b, c);
+        w = shade(I46, 10, 42, b, c);
         shade(I18, 12 + w, 22, suffix(race.playerPos), c);
         w = shade(T14, 12, 61, "Lap ", white);
         sprintf(b, "%d/%d", MINV(race.lap + 1, race.totalLaps), race.totalLaps);
@@ -320,11 +329,12 @@ static void draw_hud(double dt) {
             for (int j = i; j > 0 && a[j].p > a[j - 1].p; j--) { t = a[j]; a[j] = a[j - 1]; a[j - 1] = t; }
         }
         for (int i = 0; i < n; i++, y += 14) { skewed(12, y - 9, 3, 11, 2, rgba(a[i].c, 1)); shade(a[i].me ? B11 : T11, 20, y, name_of(a[i].n), a[i].me ? white : DIM); }
+        }
         // times
-        shader_(I26, 470, 27, time_str(race.started && !done ? now - race.lapStart : 0), white);
-        const char *t1 = isfinite(race.best) ? time_str(race.best) : "-", *t2 = isfinite(opt.records[level]) ? time_str(opt.records[level]) : "-";
+        shader_(I26, 470, 27, (solo ? lap_str : time_str)(race.started && !done ? now - race.lapStart : 0), white);
+        const char *t1 = isfinite(race.best) ? (solo ? lap_str : time_str)(race.best) : "-", *t2 = solo ? bestLap >= 0 ? lap_str(laps[bestLap].time) : "-" : isfinite(opt.records[level]) ? time_str(opt.records[level]) : "-";
         double tw = MAXV(textw(T11, t1), textw(T11, t2));
-        for (int i = 0; i < 2; i++) { shader_(T11, 470, 43 + i * 13, i ? t2 : t1, white); shader_(T11, 470 - tw - 7, 43 + i * 13, i ? "Record" : "Best", DIM); }
+        for (int i = 0; i < 2; i++) { shader_(T11, 470, 43 + i * 13, i ? t2 : t1, white); shader_(T11, 470 - tw - 7, 43 + i * 13, i ? solo ? "Ghost" : "Record" : solo ? "This run" : "Best", DIM); }
         // speed
         double v = clampd(fabs(car.speed) / car.maxSpeed, 0, 1);
         skewed(12, 260, 110, 4, 2, rgba(0, 0.45));
@@ -334,6 +344,20 @@ static void draw_hud(double dt) {
         sprintf(b, "%d", (int)(hypot(car.vx, car.vy) * KMH + 0.5));
         w = shade(I46, 11, 254, b, white);
         shade(T11, 16 + w, 253, "km/h", DIM);
+        // fuel, tyres and bodywork; large while the crew is at work
+        if (pitting()) {
+            static const char *N[] = { "Fuel", "Tyres", "Body" };
+            double q[] = { car.fuel, car.tyres, car.armour };
+            bool big = in_lane(&car) && in_box(&car) && !(car.wreck > 0);
+            for (int i = 0; i < 3; i++) {
+                int x = 12, y = big ? 158 + i * 17 : 160 + i * 14, bw = big ? 92 : 58;
+                u32 k = q[i] < 26 ? rgba(WARN, 1) : q[i] < 50 ? rgba(AMBER, 1) : q[i] >= 99.5 && big ? rgba(0x8dff9e, 1) : white;
+                if (big && !i) rect(0, y - 14, 148, 56, rgba(TAR, 0.7));
+                shade(T11, x, y, N[i], q[i] < 26 && fmod(gtime, 0.6) < 0.3 ? rgba(WARN, 1) : DIM);
+                skewed(x + 34, y - 7, bw, 5, 2, rgba(0, 0.45)); skewed(x + 34, y - 7, (int)(bw * q[i] / 100), 5, 2, k);
+            }
+            if (big && car.full) centred(I26, 84, "Go!", rgba(0x8dff9e, 1));
+        }
         // weapons
         if (car.armed) {
             enum { AX = 155, BW = 34 };
@@ -355,6 +379,7 @@ static void draw_hud(double dt) {
         enum { MX = 402, MY = 196 };
         picture(PIC_MAP + level * 2 + 1, MX + 1, MY + 1, rgba(0, 0.5)); picture(PIC_MAP + level * 2 + 1, MX, MY, rgba(PAINT, 0.95));
         const float k = MAP_TABLE[level].k, ox = MAP_TABLE[level].ox, oy = MAP_TABLE[level].oy;
+        if (ghostShown) disc(MX + (int)(ghostCar.col * k + ox + 0.5), MY + (int)(ghostCar.row * k + oy + 0.5), 3, rgba(0xc8e4ff, 0.8));
         for (int i = nAi; i >= 0; i--) {
             Car *o = i ? &ai[i - 1] : &car;
             int px = MX + (int)(o->col * k + ox + 0.5), py = MY + (int)(o->row * k + oy + 0.5), rr = i ? 3 : 4;
@@ -365,7 +390,7 @@ static void draw_hud(double dt) {
             if (countdown.lights) { sprintf(b, "%d", 4 - countdown.lights); centred(I46, 106, b, white); }
             else {
                 centred(I26, 84, nice(LEVEL_TABLE[level].name), white);
-                if (raceMode == M_CHAMP) sprintf(b, "Race %d of %d, %d laps", champ.raceIdx + 1, NLEVEL, race.totalLaps); else sprintf(b, "%d laps", race.totalLaps);
+                if (raceMode == M_CHAMP) sprintf(b, "Race %d of %d, %d laps", champ.raceIdx + 1, CUP, race.totalLaps); else if (solo) { if (bestLap >= 0) sprintf(b, "Beat %s", lap_str(laps[bestLap].time)); else strcpy(b, "Time trial"); } else sprintf(b, "%d laps", race.totalLaps);
                 centred(T14, 104, b, white);
             }
         } else if (countdown.active && countdown.go) centred(I46, 106, "Go!", rgba(0x8dff9e, clampd((now - countdown.goTime) / 120, 0, 1)));

@@ -1,7 +1,11 @@
-// node tools/export.js <web game folder> <output .dat>
+// node tools/export.js <web game folder> <output .dat> [psp]
+// psp: the PSP's choice of tracks, with pit lanes, from the web game as it is now. CHROME: the browser's program
 // Opens the web game in a hidden Chrome and packs what the C version needs.
 const http = require("http"), fs = require("fs"), path = require("path"), os = require("os"), zlib = require("zlib"), { spawn } = require("child_process");
-const [dir, outFile] = process.argv.slice(2);
+const [dir, outFile, mode] = process.argv.slice(2), psp = mode === "psp";
+// seed and pace of the rivals. The first six keep the pace they had. Every race is six laps, as on the web game's pitstops branch
+const TRACKS = psp ? [[1976], [8311], [4242], [7007], [5150], [9099], [2201, 13.4], [7707, 13.8], [3303, 14], [22013, 14.6], [77074, 15.2], [33033, 15.6]] : [0, 1, 2, 3, 4, 5];
+const chrome = process.env.CHROME || (process.platform === "win32" ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome-stable");
 const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".woff2": "font/woff2" }, blobs = [];
 let raw = 0, tmpAt = 0;
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
@@ -36,7 +40,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 (async () => {
     await new Promise((r) => srv.listen(0, "127.0.0.1", r));
     const port = srv.address().port, prof = fs.mkdtempSync(path.join(os.tmpdir(), "skidprof-"));
-    const ch = spawn("C:/Program Files/Google/Chrome/Application/chrome.exe", ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + prof, "--window-size=480,270", "--no-first-run", "--mute-audio", "--disable-extensions", "--ignore-gpu-blocklist", "--disable-gpu-vsync", "--disable-frame-rate-limit", "about:blank"], { stdio: "ignore" });
+    const ch = spawn(chrome, [...(process.platform === "win32" ? [] : ["--use-angle=vulkan", "--enable-features=Vulkan", "--ozone-platform=headless"]), "--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + prof, "--window-size=480,270", "--no-first-run", "--mute-audio", "--disable-extensions", "--ignore-gpu-blocklist", "--disable-gpu-vsync", "--disable-frame-rate-limit", "about:blank"], { stdio: "ignore" });
     let ws, code = 0;
     const t0 = Date.now(), log = (...a) => console.log(((Date.now() - t0) / 1000).toFixed(1) + "s", ...a);
     try {
@@ -60,12 +64,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
         // stop the game's own loop: from here on every frame is ours
         await ev("window.gameLoopOff=gameLoop;gameLoop=()=>{};0");
         await ev(fs.readFileSync(path.join(__dirname, "export-page.js"), "utf8") + ";0");
+        if (psp) await ev(`(()=>{const T=${JSON.stringify(TRACKS)},l=T.map(([s,v],i)=>Object.assign(LEVELS.find(q=>q.seed===s),{laps:6,aiSpeed:v||[14,14.5,15,15.5,16,17][i]}));LEVELS.splice(0,LEVELS.length,...l);
+            pitsOn=true;dressPits=()=>PIT_IDLE.forEach((c,b)=>{const q=new THREE.Color(c);terrU.uPitC.value[b].set(q.r,q.g,q.b)})})()`);
         await ev("EXPORT.models()");
         log("models built");
-        for (let l = 0; l < 6; l++) {
+        for (let l = 0; l < TRACKS.length; l++) {
             await ev(`(async()=>{const L=${l};window.FAR=[];
               weaponsOn=true;caravansOn=false;currentLevel=LEVELS[L];gameState=STATE.LOADING;loadQueue.length=0;setQuality(3);
-              generateWorld(currentLevel.seed);applySky(currentLevel.look);buildTerrain();buildTrackside();buildBridges();
+              generateWorld(currentLevel.seed);applySky(currentLevel.look);buildTerrain();${psp?"buildCity();":""}buildTrackside();${psp?"buildPits();EXPORT.pits();":""}buildBridges();
               for(const q of [0,1,2,3]){setQuality(q);plantNature();FAR.push(EXPORT.farCounts())}FAR.push(FAR[3]);
               buildGrass();markGrid();initCar();initAICars(false);cutCamera();gameState=STATE.RACING;updateCamera(.016);
               for(const s of [2,3,0,1]){ // full first, so its uniforms win
@@ -74,7 +80,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
                 if(L===0||L===5)await EXPORT.shootModels(s+(L===5?4:0));
               }
               // grass seeds for the highest setting
-              setQuality(4);EXPORT.exportLevel(L,FAR);await EXPORT.flush();})()`);
+              setQuality(4);EXPORT.exportLevel(L,FAR);${psp?"EXPORT.exportExtras(L);":""}await EXPORT.flush();})()`);
             log("track", l + 1);
         }
         await ev(`(async()=>{ui.carSelIdx=0;for(const q of [0,3]){setQuality(q);applyDetail();renderShowroom(.01);EXPORT.shootShowroom(q?9:8);await EXPORT.shootModels(q?9:8,show.scene,show.cam)}EXPORT.exportShowroom();await EXPORT.flush();await EXPORT.exportModels();EXPORT.post();EXPORT.fonts();EXPORT.data()})()`);

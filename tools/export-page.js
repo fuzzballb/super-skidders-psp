@@ -310,6 +310,45 @@ window.EXPORT = (() => {
             for (let k = 0; k < 400; k++) { const x = 5 + (k * 37.77) % 190, y = 5 + (k * 71.31) % 190; o.pi = nearestRacePathIdxTo(x, y); chk.push(x, y, o.pi, groundDist(x, y), roadDist(x, y), rawHeight(x, y), getTerrainHeight(x, y, o), ...Object.values(roadInfo(x, y)).slice(0, 3)); }
             arr(P + "check", chk);
         },
+        // ── for the PSP: the pit lane, its crew, the city and the texture the road is painted from
+        pits() {
+            for (const m of Object.values(PG.parts || {})) m.removeFromParent();
+            if (!pit) { console.log("no room for a pit lane"); return; }
+            pitArrow.removeFromParent();
+            this.decal = new THREE.Group();
+            for (const m of [...pitGroup.children]) if (m.isMesh && m.renderOrder === 6) this.decal.add(m);
+            scene.add(this.decal);
+            sideGroup.add(pitGroup);
+        },
+        exportExtras(i) {
+            scope = "L" + i;
+            const P = `L${i}.`, L = currentLevel.look;
+            arr(P + "pit", pit ? [pit.s0, pit.side] : []);
+            arr(P + "extra", [L.surf || 0, L.stars || 0, L.snowfall || 0, L.city ?? -1, ...(L.lamps || [0, 0, 0]), traction()]);
+            arr(P + "track", sdf, 116);
+            if (this.decal) add(1, P + "decal", tree(this.decal));
+            this.decal?.removeFromParent(); this.decal = null;
+            if (cityGroup) add(1, P + "city", tree(cityGroup));
+            if (!crew.length || this.men) return;
+            // every pose of the crew as one shape, seen from its own feet
+            this.men = true;
+            const root = new THREE.Group(), K = PG.parts, M4 = new THREE.Matrix4(), at = (g, q, m) => { const o = new THREE.Mesh(g, m); o.applyMatrix4(q); return o; };
+            // state, role, step, time in the state
+            const POSES = [["wait", 1], ["wait", 0], ["run", 1, 1.57], ["run", 1, 4.71], ["run", 0, 1.57], ["work", 1], ["work", 5], ["work", 0], ["fly", 1], ["perch", 1, 0, 2], ["down", 1, 0, 0.5], ["wait", 5], ["run", 5, 1.57]];
+            POSES.forEach(([st, role, step = 0, t = 0], n) => {
+                const m = crew[role];
+                Object.assign(m, { st, step, t, x: 0, y: 0, z: 0, a: 0, turn: 0, dur: 1 });
+                posePits();
+                const g = new THREE.Group(), get = (k, j) => { K[k].getMatrixAt(j, M4); return M4.clone(); }, i = role;
+                g.add(at(K.body.geometry, get("body", i), K.body.material)); g.add(at(K.head.geometry, get("head", i), K.head.material));
+                for (const k of [0, 1]) for (const p of ["thigh", "shin", "arm"]) g.add(at(K[p].geometry, get(p, i * 2 + k), K[p].material));
+                if (!role) g.add(at(K.pole.geometry, get("pole", 0), K.pole.material));
+                if (role === 5) g.add(at(K.can.geometry, get("can", 0), K.can.material));
+                if (role === 1) g.add(at(K.gun.geometry, get("gun", 0), K.gun.material));
+                g.children.forEach((c, j) => (c.userData.tag = "p" + j));
+                add(1, "crew" + n, tree(g));
+            });
+        },
         farCounts() { const m = new Map(); natureGroup.children.forEach((q) => q.isInstancedMesh && m.set(q.material.uuid + Array.from(q.instanceMatrix.array.subarray(12, 15)).join(), q.count)); return m; },
         exportShowroom() {
             scope = "show";

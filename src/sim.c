@@ -1,9 +1,12 @@
 // Driving, rivals, contacts, weapons, caravans, the train and the race itself
 enum { S_LOADING, S_TITLE, S_MENU, S_CARSEL, S_TRACKSEL, S_HOWTO, S_RACING, S_PAUSED, S_STANDINGS, S_CHAMPION };
-enum { M_QUICK, M_CHAMP, M_RANDOM };
+enum { M_QUICK, M_CHAMP, M_RANDOM, M_TRIAL };
+#ifndef EXTRAS
+#define EXTRAS 0 // slipstreams, the time trial and more difficulties: so far only on the PSP
+#endif
 enum { W_FRONT, W_REAR, W_HOMING, W_ORBIT, W_MINE, NWEAPON };
 static int gameState = S_LOADING, raceMode = M_QUICK;
-static struct { int page, idx, car, track, pause; } ui;
+static struct { int page, idx, car, track, pause, cup; } ui;
 
 typedef struct { char name[24], desc[64], shape[16]; u32 color; int cyl; double maxSpeed, accel, brake, turnSpeed, grip; } CarType;
 typedef struct { char name[24], shape[16]; u32 color; } Driver;
@@ -27,6 +30,10 @@ typedef struct Car {
     bool crossedStart, reachedFar;
     double wander, lane, stuck, reach;
     struct Car *van, *owner;
+    double draft, wake, passing, passSide; // slipstream
+    struct Car *towedBy, *lastTow;
+    double fuel, tyres, crashAt, leaving, release, push; // pit stops
+    int box, pitting, warned; bool serving, served, full, pitAsk;
 } Car;
 static Car car, ai[4], vans[5];
 static int nAi;
@@ -43,8 +50,44 @@ static struct { bool active, go; double start, goTime; int lights; } countdown;
 static struct { int raceIdx, nEntry; struct { const char *name; u32 color; bool player; int points, last; } e[8]; } champ;
 static struct { double acc; bool show; } wrongWay;
 static int playerPathIdx;
-static struct { bool weapons, caravans; int diff; double records[NLEVEL]; } opt;
+static struct { bool weapons, caravans, pits; int diff; double records[NLEVEL]; } opt;
+typedef struct { bool hold; double p[2], v; } Stop; // where a rival on its way through the pits wants to go
+#if EXTRAS
+static const struct { const char *name; double pace, calm, tow; } DIFF[] = { { "Very easy", 0.74, 4, 0.3 }, { "Easy", 0.84, 2.4, 0.6 }, { "Normal", 0.92, 1.5, 0.8 }, { "Hard", 1, 1, 1 }, { "Very hard", 1.1, 0.65, 1.2 } };
+static bool trial(void) { return raceMode == M_TRIAL; } // alone with a ghost: no rivals, weapons, caravans or trains
+static double tow_top(const Car *o), tow_pull(const Car *o);
+static bool hunt_tow(Car *a, Car **f, int nf, double g, double dt, double *want);
+static void update_drafts(double dt), trial_line(double time), reset_trial(void), save_place(int p);
+static double bite_of(const Car *o), tyre_grip(const Car *o), understeer(const Car *o, double gas, double brk), power_of(const Car *o);
+static bool pit_drive(Car *a, double dt, Stop *st), in_lane(const Car *o), in_box(const Car *o), pitting(void);
+static void crash(Car *o, double hit), guide_in(double dt), reset_pits(void), update_pits(double dt), update_crew(double dt);
+#else
 static const struct { const char *name; double pace, calm; } DIFF[] = { { "Easy", 0.84, 2.4 }, { "Normal", 0.92, 1.5 }, { "Hard", 1, 1 } };
+static bool trial(void) { return false; }
+static double tow_top(const Car *o) { (void)o; return 1; }
+static double tow_pull(const Car *o) { (void)o; return 1; }
+static bool hunt_tow(Car *a, Car **f, int nf, double g, double dt, double *want) { (void)a; (void)f; (void)nf; (void)g; (void)dt; (void)want; return false; }
+static void update_drafts(double dt) { (void)dt; }
+static void trial_line(double time) { (void)time; }
+static void reset_trial(void) {}
+static void save_place(int p) { (void)p; }
+static const double traction = 1; static const int looseRoad = 0;
+static double pit_ext(double s, double w) { (void)s; (void)w; return 0; }
+static double barrier_at(double s, double w, double gap, double *dir) { (void)s; *dir = signd(w); return fabs(w) - (wallDist - gap); } // how far through the barrier, and which way that is
+static double bite_of(const Car *o) { (void)o; return 1; }
+static double tyre_grip(const Car *o) { (void)o; return 1; }
+static double understeer(const Car *o, double gas, double brk) { (void)o; (void)gas; (void)brk; return 0; }
+static double power_of(const Car *o) { (void)o; return 1; }
+static bool pit_drive(Car *a, double dt, Stop *st) { (void)a; (void)dt; (void)st; return false; }
+static bool in_lane(const Car *o) { (void)o; return false; }
+static bool in_box(const Car *o) { (void)o; return false; }
+static bool pitting(void) { return false; }
+static void crash(Car *o, double hit) { (void)o; (void)hit; }
+static void guide_in(double dt) { (void)dt; }
+static void reset_pits(void) {}
+static void update_pits(double dt) { (void)dt; }
+static void update_crew(double dt) { (void)dt; }
+#endif
 
 static struct { bool left, right, up, down, space, pad; double psteer, pgas, pbrake; bool phand; } in;
 
@@ -103,7 +146,7 @@ static int on_road(Car **l) { if (gameState == S_RACING) return racers(l); int n
 
 static void locate(Car *o) {
     Proj p = project_near(o->col, o->row, o->pi, 9, false);
-    if (fabs(p.w) > wallDist + 5) p = project_near(o->col, o->row, nearest_path(o->col, o->row), 4, false);
+    if (fabs(p.w) > wallDist + 5 + pit_ext(p.s, p.w)) p = project_near(o->col, o->row, nearest_path(o->col, o->row), 4, false);
     o->pi = p.i; o->w = p.w; o->s = p.s; o->deck = deckAt[p.i];
 }
 static double ground_at(const Car *o) { return terrain_height(o->col, o->row, o->pi); }
@@ -131,7 +174,7 @@ static void straighten(Car *o) {
 static void hitch_up(Car *o, Car *v) {
     static const struct { const char *s; double r; } H[] = { { "compact", 2.2 }, { "muscle", 2.5 }, { "wedge", 2.3 }, { "formula", 2.4 }, { "cow", 1.55 }, { "pig", 1.75 }, { "police", 2.4 }, { "ambulance", 2.55 }, { "firetruck", 2.85 } };
     o->van = 0;
-    if (!opt.caravans) return;
+    if (!opt.caravans || (o == &car && trial())) return;
     memset(v, 0, sizeof *v);
     v->owner = o; v->isVan = true; v->reach = 2.2;
     for (int i = 0; i < COUNT(H); i++) if (!strcmp(H[i].s, o->shape)) v->reach = H[i].r;
@@ -140,7 +183,7 @@ static void hitch_up(Car *o, Car *v) {
     o->van = v;
     straighten(o);
 }
-static void towing(Car *o) { if (!opt.caravans) return; o->maxSpeed *= 0.95; o->accel *= 0.88; o->latGrip *= 0.88; }
+static void towing(Car *o) { if (!opt.caravans || (o == &car && trial())) return; o->maxSpeed *= 0.95; o->accel *= 0.88; o->latGrip *= 0.88; }
 
 typedef struct { double col, row, angle; int idx; } Slot;
 static const double GRID_SLOTS[2][4][2] = { { { -4.5, 1 }, { -6.5, -1 }, { -10, 1 }, { -12, -1 } }, { { -4.5, 1 }, { -9, -1 }, { -13.5, 1 }, { -18, -1 } } };
@@ -157,6 +200,8 @@ static void place_on_grid(Car *o, Slot s) {
     o->speed = o->vx = o->vy = o->slip = o->slipSigned = 0;
     o->airHeight = o->vertVel = o->jumpBaseH = 0;
     o->airborne = o->hasH = o->hasSkid = false;
+    o->draft = o->wake = o->passing = o->push = 0;
+    o->pitting = 0;
     o->steer = o->throttle = o->braking = o->groundVel = o->fv = o->wheelRot = 0;
     o->pi = s.idx;
     locate(o);
@@ -177,7 +222,7 @@ static void init_ai(bool demo) {
     for (int i = 0; i < nDriver; i++) if (demo || drivers[i].color != carTypes[ui.car].color) roster[n++] = i;
     int rot = level % n;
     double k = demo ? 1 : DIFF[opt.diff].pace;
-    nAi = demo ? 4 : 3;
+    nAi = demo ? 4 : trial() ? 0 : 3;
     for (int i = 0; i < nAi; i++) {
         int d = roster[(i + rot) % n];
         Car *a = &ai[i];
@@ -211,16 +256,17 @@ static void slide(Car *o, double dt, double grip, bool flying, bool onTrack) {
     locate(o);
 }
 static void hit_barrier(Car *o, double dt, bool isPlayer) {
-    double lim = wallDist - 0.85, d = fabs(o->w);
+    double dir, over = barrier_at(o->s, o->w, 0.85, &dir);
     o->scrape = MAXV(0, o->scrape - dt * 5);
-    if (d <= lim) return;
+    if (over <= 0) return;
     double *c = path[o->pi], *q = path[(o->pi + 1) % pathCount], l = hypot(q[0] - c[0], q[1] - c[1]);
     if (!l) l = 1;
-    double nx = -(q[1] - c[1]) / l * signd(o->w), ny = (q[0] - c[0]) / l * signd(o->w);
-    o->col -= nx * (d - lim); o->row -= ny * (d - lim);
+    double nx = -(q[1] - c[1]) / l * dir, ny = (q[0] - c[0]) / l * dir;
+    o->col -= nx * over; o->row -= ny * over;
     double vn = o->vx * nx + o->vy * ny;
     if (vn <= 0) return;
     double v0 = hypot(o->vx, o->vy);
+    crash(o, vn);
     o->vx -= nx * vn * 1.28; o->vy -= ny * vn * 1.28;
     double keep = MAXV(0.35, 1 - vn / (v0 + 0.01) * 0.75);
     o->speed *= 1 - (1 - keep) * MINV(1, vn / 5) - 0.35 * dt;
@@ -284,7 +330,7 @@ static void update_vertical(Car *o, double dt, double g, bool isPlayer) {
 static void tyre_effects(Car *o, double dt, bool onTrack, bool hb) {
     bool flying = air_clearance(o) > 0.1, spin = o->throttle > 0.6 && o->speed > 0.5 && o->speed < 6, lock = o->braking > 0.6 && o->speed > 9;
     double lv = 0;
-    if (!flying) { lv = smoothd(2.2, 6, o->slip); if (hb && o->speed > 5) lv = MAXV(lv, 0.8); if (spin) lv = MAXV(lv, 0.55); if (lock) lv = MAXV(lv, 0.4); }
+    if (!flying) { lv = smoothd(2.2, 6, o->slip); if (hb && o->speed > 5) lv = MAXV(lv, 0.8); if (spin) lv = MAXV(lv, 0.55); if (lock) lv = MAXV(lv, 0.4); if (o->push > 0.1) lv = MAXV(lv, smoothd(0.1, 0.4, o->push) * 0.6); }
     o->skid = lv;
     if (lv < 0.05 || !onTrack) o->hasSkid = false;
     else {
@@ -296,7 +342,7 @@ static void tyre_effects(Car *o, double dt, bool onTrack, bool hb) {
         o->hasSkid = true;
         if (lv > 0.25 && rnd01() < dt * 46 * lv) fx_smoke(rnd01() < 0.5 ? L : R, ground_at(o), lv, o->vx, o->vy);
     }
-    if (!onTrack && !flying && fabs(o->speed) > 5 && rnd01() < dt * 34) {
+    if ((!onTrack || (looseRoad && !o->deck && !in_lane(o))) && !flying && fabs(o->speed) > 5 && rnd01() < dt * (onTrack ? 6 + 20 * lv : 34)) {
         double x = o->col - cos(o->angle), y = o->row - sin(o->angle);
         fx_dust(x, y, terrain_height(o->col, o->row, o->pi), 1, look.dust);
     }
@@ -305,7 +351,7 @@ static void tyre_effects(Car *o, double dt, bool onTrack, bool hb) {
 // ── the player
 static void update_gates(void);
 static void update_car(double dt) {
-    car.prevCol = car.col; car.prevRow = car.row;
+    if (!EXTRAS) { car.prevCol = car.col; car.prevRow = car.row; }
     bool flying = air_clearance(&car) > 0.25, onTrack = on_tarmac(car.col, car.row, car.pi), digital = false;
     double steer = 0;
     if (in.left) { steer -= 1; digital = true; }
@@ -316,32 +362,39 @@ static void update_car(double dt) {
     double sf = MINV(1, fabs(car.speed) / car.maxSpeed), turnMul = 0.4 + 0.7 * smoothd(0, 1, sf), roll = MINV(1, fabs(car.speed) / 3) * (car.speed < 0 ? -1 : 1);
     car.handbrake = in.space || in.phand;
     bool hb = car.handbrake && !flying && car.speed > 4;
-    car.angle += car.steer * car.turnSpeed * turnMul * dt * roll * (flying ? 0.2 : 1) * (hb ? 1.25 : 1);
+    double under = hb ? 0 : understeer(&car, car.throttle, car.braking); // the throttle and brake of the last step are close enough
+    car.angle += car.steer * car.turnSpeed * turnMul * dt * roll * (flying ? 0.2 : 1) * (hb ? 1.25 : 1) * (1 - under);
+    car.push = flying ? 0 : under * fabs(car.steer);
 
     double gas = in.up, brk = in.down;
     if (in.pad) { if (in.pgas > 0.05) gas = MAXV(gas, in.pgas); if (in.pbrake > 0.05) brk = MAXV(brk, in.pbrake); }
     if (dazed(&car)) { gas = brk = 0; car.speed *= exp(-dt * (car.wreck > 0 ? 4 : 0.8)); }
     car.throttle = gas;
     car.braking = brk > 0 && car.speed > 0.5 ? brk : 0;
+    double bite = bite_of(&car), power = power_of(&car);
     if (!flying) {
-        if (brk > 0) car.speed -= car.brake * brk * dt * (car.speed > 0 ? 1 : 0.45);
-        else if (gas > 0) car.speed += car.accel * gas * 1.15 * (1 - pow(sf, 6)) * dt * (car.speed < 0 ? 1.8 : 1);
+        if (brk > 0) car.speed -= car.brake * bite * brk * dt * (car.speed > 0 ? 1 : 0.45);
+        else if (gas > 0) car.speed += car.accel * lerpd(bite, 1, sf) * power * gas * 1.15 * (1 - pow(sf / tow_top(&car), 6)) * (1 + (tow_pull(&car) - 1) * sf) * dt * (car.speed < 0 ? 1.8 : 1);
         else car.speed -= signd(car.speed) * MINV(fabs(car.speed), carFriction * dt);
         if (hb) car.speed -= car.speed * 0.55 * dt;
     }
-    double top = onTrack || flying ? car.maxSpeed : car.maxSpeed * 0.5;
+    if (brk > 0 && car.speed < 0 && in_lane(&car) && in_box(&car)) car.speed = 0; // in the box the brake holds the car
+    double top = (onTrack || flying ? car.maxSpeed * tow_top(&car) : car.maxSpeed * 0.5) * power;
     if (car.speed > top) car.speed += (top - car.speed) * MINV(1, 3 * dt);
     car.speed = MAXV(-car.maxSpeed * 0.3, car.speed);
     if (!flying) {
         double h0 = ground_at(&car), h1 = terrain_height(car.col + cos(car.angle) * 0.6, car.row + sin(car.angle) * 0.6, car.pi);
         car.speed -= clampd(h1 - h0, -0.4, 0.4) * 16 * dt;
     }
-    slide(&car, dt, car.grip * gripMul * (hb ? 0.24 : 1), flying, onTrack);
+    guide_in(dt);
+    double tyre = tyre_grip(&car);
+    slide(&car, dt, car.grip * gripMul * (hb ? MAXV(0.12, 0.24 * tyre) : tyre), flying, onTrack);
     if (car.slip > 3 && !flying) car.speed *= 1 - MINV(0.5, car.slip * 0.02) * dt * (hb ? 1.5 : 3);
     hit_barrier(&car, dt, true);
     update_vertical(&car, dt, 30, true);
     tyre_effects(&car, dt, onTrack, hb);
     update_gates();
+    if (EXTRAS) { car.prevCol = car.col; car.prevRow = car.row; } // only now: a shove from another car between two steps counts as moving too
 }
 // After the flag the player's car is driven round by itself
 static void coast(Car *o, double dt) {
@@ -372,7 +425,7 @@ static bool crossed(const Car *o, const Gate *g) {
     return segs_cross(o->prevCol, o->prevRow, o->col, o->row, g->col + g->nx * g->dPos, g->row + g->ny * g->dPos, g->col - g->nx * g->dNeg, g->row - g->ny * g->dNeg);
 }
 static double progress_of(int idx, int lap) { return lap + (double)imod(idx, pathCount) / pathCount * 0.999; }
-static double finish_window(void) { return opt.weapons ? 20000 : 10000; }
+static double finish_window(void) { return (opt.weapons || pitting() ? 20000 : 10000) * MAXV(1, race.totalLaps / 3.0); } // longer races spread the field out more
 static void add_result(Car *o, double t) { if (race.nResult < 5) { Result r = { o == &car, o, o->name, o->color, t }; race.results[race.nResult++] = r; } }
 static int by_time(const void *a, const void *b) { double x = ((const Result *)a)->time, y = ((const Result *)b)->time; return x < y ? -1 : x > y; }
 static int sorted_results(Result *o) {
@@ -402,6 +455,7 @@ static void finalize_race(void) {
         if (k == champ.nEntry && k < COUNT(champ.e)) { champ.nEntry++; champ.e[k].name = r[i].name; champ.e[k].color = r[i].color; champ.e[k].player = r[i].player; champ.e[k].points = 0; }
         if (k < COUNT(champ.e)) { champ.e[k].last = p; champ.e[k].points += p; }
     }
+    if (isfinite(r[rank].time)) save_place(rank + 1);
     snd_fanfare(rank == 0);
 }
 static void update_gates(void) {
@@ -412,14 +466,16 @@ static void update_gates(void) {
         if (race.started && race.passed >= nGate - 1) {
             double t = now - race.lapStart;
             if (t < race.best) race.best = t;
-            if (t < opt.records[level]) { opt.records[level] = t; race.newRecord = true; prefs_save(); }
+            if (trial()) trial_line(t); // the ghost has its own record
+            else if (t < opt.records[level]) { opt.records[level] = t; race.newRecord = true; prefs_save(); }
             race.lap++;
-            if (race.lap < race.totalLaps) { snd_beep(660, 0.1, TRIANGLE, 0.18, 0); snd_beep(990, 0.16, TRIANGLE, 0.18, 0.1); }
+            if (race.lap < race.totalLaps && !trial()) { snd_beep(660, 0.1, TRIANGLE, 0.18, 0); snd_beep(990, 0.16, TRIANGLE, 0.18, 0.1); }
             if (race.lap >= race.totalLaps && !race.finished) {
                 if (!has_finished(&car)) { add_result(&car, now - race.startAbs); if (!race.firstFinish) race.firstFinish = now; }
                 if (race.nResult >= 1 + nAi) finalize_race();
             }
         }
+        if (trial() && !race.started) trial_line(0);
         race.started = true;
         race.lapStart = now;
         race.passed = 0;
@@ -468,6 +524,7 @@ static void update_countdown(void) {
 static double train_head(void) { return rail.y0 + train.at; }
 static void reset_train(void) {
     if (!rail.on) return;
+    if (trial()) { train.at = 0; return; } // waits out of sight
     if (rail.jump < 0) { train.at = 60; return; }
     double cycle = MAP_SIZE + T_LEN + 25, eta = 5.5 + 4 * (PACE - 1) + rail.jump * pathStep / 19;
     train.at = fmod(fmod(path[rail.jump][1] + 30 - rail.y0 - T_SPEED * eta, cycle) + cycle, cycle);
@@ -478,6 +535,7 @@ static bool train_hits(double col, double row, int deck, double alt) {
     return row < h + 0.8 && row > h - T_LEN - 0.8 && alt < rail.z + T_TOP;
 }
 static void knock_back(Car *o) {
+    crash(o, 16);
     fx_sparks(o->col, o->row, altitude(o) + 1, 14, 0, T_SPEED);
     if (o == &car) { snd_thud(1); rumble(0.8, 1, 300); view_shake(1); view_cut(); }
     int i = imod(rail.jump - (int)floor(30 / pathStep + 0.5), pathCount);
@@ -486,7 +544,7 @@ static void knock_back(Car *o) {
     if (o == &car) playerPathIdx = i; else o->pathIdx = i;
 }
 static void move_train(double dt) {
-    if (!rail.on) return;
+    if (!rail.on || (trial() && gameState == S_RACING)) return;
     train.at += T_SPEED * dt;
     if (train.at > MAP_SIZE + T_LEN + 25) train.at = 0;
     Car *l[5];
@@ -504,7 +562,7 @@ static void reset_weapons(void) {
     int n = racers(l);
     for (int i = 0; i < n; i++) {
         Car *o = l[i];
-        o->armed = opt.weapons;
+        o->armed = opt.weapons && !trial();
         for (int k = 0; k < NWEAPON; k++) o->ammo[k] = WEAPONS[k].ammo;
         o->armour = 100; o->weapon = 0; o->armedLap = 0;
         o->stun = o->wreck = o->grace = o->reload = 0;
@@ -713,7 +771,7 @@ static void update_ai(double dt) {
     for (int i = 0; i < nf; i++) if (others[i]->van) others[no++] = others[i]->van;
     for (int q = 0; q < nAi; q++) {
         Car *a = &ai[q];
-        a->prevCol = a->col; a->prevRow = a->row;
+        if (!EXTRAS) { a->prevCol = a->col; a->prevRow = a->row; }
         a->pathIdx = nearest_path_near(a->col, a->row, a->pathIdx, 14);
         bool flying = air_clearance(a) > 0.25;
         a->wander += dt;
@@ -729,28 +787,36 @@ static void update_ai(double dt) {
             double dx = m->col - a->col, dy = m->row - a->row, fwd = dx * c + dy * s, lat = -dx * s + dy * c;
             if (m->seen && fwd > 0 && fwd < 13 && fabs(lat) < 1.9) want = a->lane + (lat > 0 ? -2.6 : 2.6);
         }
-        a->lane += (clampd(want, -3.2, 3.2) - a->lane) * MINV(1, dt * 1.8);
+        double tyre = tyre_grip(a), bite = a->pitting ? 1 : traction, g = sqrt(a->latGrip * tyre * (gripMul + (looseRoad == 1 ? 0.17 : 0))), early = EXTRAS ? 1.5 + MAXV(0, DIFF[opt.diff].pace - 1) * 75 : 1.5; // quicker than hard: brake earlier
+        bool hunt = !a->pitting && hunt_tow(a, others, nf, g, dt, &want);
+        a->lane += (clampd(want, hunt ? -6 : -3.2, hunt ? 6 : 3.2) - a->lane) * MINV(1, dt * (!hunt && fabs(a->lane) < 3.21 ? 1.8 : 2.6));
         double t[2];
-        line_point(a->pathIdx + (int)floor((3.2 + a->speed * 0.26) / pathStep + 0.5), a->lane, t);
-        double turn = clampd(ang_diff(atan2(t[1] - a->row, t[0] - a->col) - a->angle) * 5.5, -2.9, 2.9);
+        Stop st;
+        bool stop = pit_drive(a, dt, &st);
+        if (stop && !st.hold) { t[0] = st.p[0]; t[1] = st.p[1]; }
+        else line_point(a->pathIdx + (int)floor((3.2 + a->speed * 0.26) / pathStep + 0.5), a->lane, t);
+        double turn = stop && st.hold ? 0 : clampd(ang_diff(atan2(t[1] - a->row, t[0] - a->col) - a->angle) * 5.5, -2.9, 2.9);
         if (!flying) a->angle += turn * dt * MINV(1, a->speed / 3);
         a->steer = lerpd(a->steer, clampd(turn / 2.2, -1, 1), MINV(1, dt * 10));
-        double v = a->maxSpeed, g = sqrt(a->latGrip * gripMul);
-        for (int k = 0; k < 44; k += 4) { double cap = lineSpeed[(a->pathIdx + k) % pathCount] * g; v = MINV(v, sqrt(cap * cap + 2 * 17 * MAXV(0, k * pathStep - 1.5))); }
+        double v = a->maxSpeed * tow_top(a);
+        for (int k = 0; k < 44 / traction + (early - 1.5) / pathStep; k += 4) { double cap = lineSpeed[(a->pathIdx + k) % pathCount] * g; v = MINV(v, sqrt(cap * cap + 2 * 17 * traction * MAXV(0, k * pathStep - early))); }
         if (racing && race.started) v *= 1 - clampd((progress_of(a->pathIdx, a->lap) - progress_of(playerPathIdx, race.lap)) * 0.22, -0.045, 0.06);
         v *= boxed;
+        double power = power_of(a);
+        if (power < 1) v = MINV(v, a->maxSpeed * power);
+        if (stop) v = MINV(v, st.v);
         if (dazed(a)) v = a->wreck > 0 ? 0 : a->speed * 0.9;
         double dv = v - a->speed;
         a->braking = dv < -1.5;
         a->throttle = dv > 0;
-        if (!flying) a->speed += clampd(dv * 4, -24, a->speed < 6 ? 15 : 11) * dt;
+        if (!flying) a->speed += clampd(dv * (stop ? 14 : 4), -24 * bite, (a->speed < 6 ? 15 : 11 * tow_pull(a)) * lerpd(bite, 1, MINV(1, a->speed / a->maxSpeed))) * dt;
         a->speed = MAXV(0, a->speed);
         bool onTrack = on_tarmac(a->col, a->row, a->pi);
-        slide(a, dt, a->grip, flying, onTrack);
+        slide(a, dt, a->grip * tyre, flying, onTrack);
         hit_barrier(a, dt, false);
         update_vertical(a, dt, 30, false);
         tyre_effects(a, dt, onTrack, false);
-        a->stuck = a->speed < 1.5 && !dazed(a) ? a->stuck + dt : 0;
+        a->stuck = a->speed < 1.5 && !dazed(a) && !(stop && in_lane(a)) ? a->stuck + dt : 0;
         if (a->stuck > 3) {
             int i = (a->pathIdx + 4) % pathCount;
             line_point(i, 0, t);
@@ -772,6 +838,7 @@ static void update_ai(double dt) {
             }
             a->crossedStart = true;
         }
+        if (EXTRAS) { a->prevCol = a->col; a->prevRow = a->row; }
     }
 }
 static void collisions(void) {
@@ -790,6 +857,7 @@ static void collisions(void) {
             a->col -= nx * pen * 0.5; a->row -= ny * pen * 0.5; b->col += nx * pen * 0.5; b->row += ny * pen * 0.5;
             double rel = (a->vx - b->vx) * nx + (a->vy - b->vy) * ny;
             if (rel <= 0) continue;
+            crash(a, rel * 0.7); crash(b, rel * 0.7);
             double imp = rel * 0.62;
             for (int k = 0; k < 2; k++) {
                 Car *o = k ? b : a;
@@ -807,9 +875,9 @@ static void collisions(void) {
     }
 }
 static bool keep_inside(Car *v) {
-    double over = fabs(v->w) - (wallDist - 0.8);
+    double side, over = barrier_at(v->s, v->w, 0.8, &side);
     if (over <= 0) return false;
-    double *p = path[v->pi], *q = path[(v->pi + 1) % pathCount], l = hypot(q[0] - p[0], q[1] - p[1]), side = signd(v->w);
+    double *p = path[v->pi], *q = path[(v->pi + 1) % pathCount], l = hypot(q[0] - p[0], q[1] - p[1]);
     if (!l) l = 1;
     v->col += (q[1] - p[1]) / l * side * over;
     v->row -= (q[0] - p[0]) / l * side * over;
@@ -861,10 +929,12 @@ static bool autopilot; // tests: the player's car drives itself
 static void auto_drive(void) {
     double t[2], v = car.maxSpeed, g = sqrt(20 * gripMul);
     line_point(playerPathIdx + (int)floor((3.2 + car.speed * 0.26) / pathStep + 0.5), 0, t);
-    for (int k = 0; k < 44; k += 4) { double cap = lineSpeed[(playerPathIdx + k) % pathCount] * g; v = MINV(v, sqrt(cap * cap + 2 * 14 * MAXV(0, k * pathStep - 1.5))); }
+    for (int k = 0; k < 44 / traction; k += 4) { double cap = lineSpeed[(playerPathIdx + k) % pathCount] * g; v = MINV(v, sqrt(cap * cap + 2 * 14 * traction * MAXV(0, k * pathStep - 1.5))); }
     in.pad = true;
+    Stop st = { 0 };
+    if (pit_drive(&car, 1 / 120.0, &st)) { v = MINV(v, st.v); if (!st.hold) { t[0] = st.p[0]; t[1] = st.p[1]; } }
     in.psteer = clampd(ang_diff(atan2(t[1] - car.row, t[0] - car.col) - car.angle) * 2.5, -1, 1);
-    in.pgas = car.speed < v; in.pbrake = car.speed > v + 1.5;
+    in.pgas = car.speed < v && !st.hold; in.pbrake = car.speed > v + 1.5;
 }
 static void sim_step(double dt) {
     if (gameState == S_RACING) {
@@ -881,12 +951,15 @@ static void sim_step(double dt) {
     if (!counting_down()) { Car *l[5]; int n = on_road(l); for (int i = 0; i < n; i++) if (l[i]->van) move_van(l[i], l[i]->van, dt); }
     collisions();
     move_train(dt);
+    update_pits(dt);
     update_weapons(dt);
 }
 static void simulate(double dt) {
     double t = dt * PACE;
+    if (!counting_down()) update_drafts(dt);
     int n = MAXV(1, (int)ceil(t * 120 - 0.01));
     for (int i = 0; i < n; i++) sim_step(t / n);
+    update_crew(t);
 }
 static Car *demo_focus(void) {
     if (gameState == S_RACING || gameState == S_PAUSED) return &car;
@@ -906,7 +979,7 @@ static bool under_bridge(const Car *o) {
 
 static void reset_race(void) {
     memset(&race, 0, sizeof race);
-    race.totalLaps = levelLaps;
+    race.totalLaps = trial() ? 1000000 : levelLaps;
     race.best = INFINITY;
     race.playerPos = 1;
     race.carCount = 1 + nAi;
@@ -914,6 +987,8 @@ static void reset_race(void) {
     playerPathIdx = 0;
     reset_train();
     reset_weapons();
+    reset_pits();
+    reset_trial();
     fx_clear();
     memset(&countdown, 0, sizeof countdown);
     countdown.active = true;

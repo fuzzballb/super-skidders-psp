@@ -1,6 +1,6 @@
 # Mesh, light and texture helpers for the PSP converter
 import ctypes, os, struct, numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 _l = ctypes.CDLL(os.environ.get('MESHOPT', os.path.expanduser('~/psp-tools/libmeshopt.so')))
 S = ctypes.c_size_t; P = ctypes.c_void_p; F = ctypes.c_float
 for f in ('simplifyWithAttributes', 'simplifySloppy', 'stripify', 'stripifyBound', 'optimizeVertexCache'): getattr(_l, 'meshopt_' + f).restype = S
@@ -84,12 +84,13 @@ class Look:
         a = ss(th * .82, th * .82 + .24, n); lit = np.clip(.62 + (n - fbm(p + w + s.sun[[0, 2]] * .16, 5)) * 3.2, .12, 1.25)
         cl = (mix(s.hor, s.zen, .35) * 1.05 + .06) * (1.05 - a * .38) + s.sunCol * lit * .62 * (1 - a * .32) + s.sunCol * mu ** 9 * (1 - a) * 1.7
         c = np.where(Y > .015, mix(c, cl, a * ss(.015, .16, Y) * .94), c)
-        if not env: c = c + s.sunCol * (ss(.9993, .9998, mu) * 30 + mu ** 900 * 2.5) * (1 - a * .96)
+        if not env and not getattr(s, 'stars', 0): c = c + s.sunCol * (ss(.9993, .9998, mu) * 30 + mu ** 900 * 2.5) * (1 - a * .96)
         return np.where(Y < 0, mix(c, s.hor * .32, ss(0, .25, -Y)), c) if env else c
     def light(s, n, shade=1.): # what a white surface facing n sends back
         n = np.asarray(n, 'f8').reshape(-1, 3); o = np.zeros_like(n)
         for i in range(0, len(n), 4096):
             w = np.maximum(n[i:i + 4096] @ s.nd.T, 0) ** 40; o[i:i + 4096] = w @ s.ne / np.maximum(w.sum(1, keepdims=True), 1e-9)
+        if getattr(s, 'stars', 0) and shade: o = o + s.lamps * (.6 + .4 * n[:, 1:2]) * .3 / s.envI # street lamps, everywhere alike
         return o * s.envI + s.sunCol * s.sunI / np.pi * np.maximum(n @ s.sun, 0)[:, None] * shade
     def tone(s, c): return tone(c, s.expo)
 
